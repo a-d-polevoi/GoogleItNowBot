@@ -11,7 +11,7 @@ export default async function inlineQuery(input) {
   if ([...query].length < 3) {
     return api.answerInlineQuery({
       ...base, results: [],
-      ...(query ? {} : { button: { text: 'Как пользоваться поиском', start_parameter: 'help' } })
+      ...(query ? {} : { button: { text: 'Примеры запросов', start_parameter: 'help' } })
     });
   }
 
@@ -30,7 +30,7 @@ export default async function inlineQuery(input) {
     response.limited ?? 'Ничего не найдено';
   const link = fallback(mode, query);
   if (link) {
-    link.title = 'Поделиться ссылкой на поиск Google';
+    link.title = 'Отправить ссылку на Google';
     link.description = reason + ' · ' + query;
   }
   return api.answerInlineQuery({ ...base, results: link ? [link] : [] });

@@ -10,6 +10,7 @@ function reset() {
   calls = []; answers = []; messages = [];
   items = [{ title: 'Пример <b>&', content: 'Текст   статьи', url: 'https://example.org/a?x=1&y=2' }];
   sdk.api.answerInlineQuery = async value => answers.push(value);
+  sdk.api.getMe = async () => ({username:'TestBot'});
   sdk.api.sendMessage = async value => messages.push(value);
   sdk.kv.get = async () => 'fixture';
   sdk.cache.incr = async () => 1;
@@ -55,9 +56,7 @@ test('запрос, фильтрация ссылок и нативные rich-�
   assert.deepEqual(answer.results[0].input_message_content.rich_message.blocks, [
     {type:'heading',size:3,text:items[0].title},
     {type:'paragraph',text:'Текст статьи'},
-    {type:'divider'},
-    {type:'paragraph',text:[{type:'url',text:'example.org',url:items[0].url},' · ',
-      {type:'url',text:'Другие результаты',url:'https://www.google.com/search?q='+encodeURIComponent(items[0].title)}]}
+    {type:'paragraph',text:[{type:'url',text:'example.org',url:items[0].url}]}
   ]);
   assert.equal(answer.is_personal, true);
 });
@@ -162,7 +161,7 @@ test('поиск человека ставит биографию выше ка�
   assert.equal(first.url, undefined);
   assert.equal(first.reply_markup, undefined);
   const blocks = first.input_message_content.rich_message.blocks;
-  assert.deepEqual(blocks[1].text, [{type:'bold',text:'Линус Бенедикт Торвальдс'},' — программист, создатель ядра Linux.']);
+  assert.deepEqual(blocks[0].text, [{type:'bold',text:'Линус Бенедикт Торвальдс'},' — программист, создатель ядра Linux.']);
   assert.equal(blocks.at(-1).text[0].url, wiki.url);
   answers = [];
   assert.match((await ask('Линус Торвальдс книги')).results[0].title, /Книги/);
@@ -204,8 +203,8 @@ test('биография без Tavily показывает факты, подт
   const {results} = await ask('Кто такой Линус Торвальдс?');
   assert.equal(results[0].title,'Линус Торвальдс');
   const blocks = results[0].input_message_content.rich_message.blocks;
-  assert.deepEqual(blocks.map(b=>b.type),['heading','paragraph','list','divider','paragraph']);
-  assert.deepEqual(blocks[2].items.map(i=>i.blocks[0].text[1]),[' · 28 декабря 1969',' · Хельсинки']);
+  assert.deepEqual(blocks.map(b=>b.type),['paragraph','list','paragraph']);
+  assert.deepEqual(blocks[1].items.map(i=>i.blocks[0].text[1]),[' · 28 декабря 1969, Хельсинки']);
   assert.ok(blocks.at(-1).text.some(link=>link.url==='https://www.wikidata.org/wiki/Q42'));
   assert.equal(calls.length,0);
 });
@@ -234,4 +233,56 @@ test('цена появляется только при явном указан�
   const {results}=await ask('купить монитор');
   assert.equal(results[0].input_message_content.rich_message.blocks.find(b=>b.type==='list').items[0].blocks[0].text[1],' · 15 990 ₽');
   assert.ok(!results[1].input_message_content.rich_message.blocks.some(b=>b.type==='list'));
+});
+
+test('длинное определение приходит целиком, без повторного заголовка', async () => {
+  const definition = 'Фотосинтез — процесс преобразования энергии света в энергию химических связей органических веществ при участии фотосинтетических пигментов (хлорофилл у растений, бактериохлорофилл у бактерий и бактериородопсин у архей и некоторых других организмов).';
+  mockReference('Фотосинтез',definition,{});
+  const {results} = await ask('что такое фотосинтез');
+  const blocks = results[0].input_message_content.rich_message.blocks;
+  assert.equal(blocks[0].text[0].text + blocks[0].text[1],definition);
+  assert.equal(blocks.length,2);
+  assert.doesNotMatch(JSON.stringify(results[0]),/…|Другие результаты/);
+});
+
+test('пропускает оборванный фрагмент, навигацию и рекламу', async () => {
+  items[0].content = 'Главная » Linux » Новости\nПодпишитесь на новости Linux.\nLinux (появился в [...]\nLinux — ядро операционной системы.';
+  const {results} = await ask('Linux');
+  assert.equal(results[0].input_message_content.rich_message.blocks[1].text,'Linux — ядро операционной системы.');
+});
+
+test('инструкция для нужной платформы выше статей про другой продукт', async () => {
+  items = [
+    {title:'Установка Windows на ноутбук',url:'https://example.com/a',score:0.96},
+    {title:'Как установить Git на Linux',url:'https://example.net/b',score:0.89},
+    {title:'Как установить Git на Windows',url:'https://docs.example.org/c',score:0.73}
+  ];
+  const {results} = await ask('как установить Git на Windows');
+  assert.equal(results[0].title,items[2].title);
+});
+
+test('старт, справка и приватность разделены', async () => {
+  for (const text of ['/start','/help','/privacy']) await message({chat:{id:5,type:'private'},text});
+  assert.match(messages[0].text,/@TestBot/);
+  assert.equal(messages[0].reply_markup.inline_keyboard.flat().length,1);
+  assert.doesNotMatch(messages[0].text,/Tavily|кэш|github/);
+  assert.match(messages[1].text,/!img/);
+  assert.match(messages[2].text,/Tavily/);
+});
+
+test('новая статья выше старой рубрики, нет обрывка цитаты', async () => {
+  items = [
+    {title:'Космос',url:'https://example.com/tags/space',score:0.91,published_date:'2026-03-10'},
+    {title:'Космос сегодня',url:'https://example.org/a',score:0.85,published_date:'2026-03-15',content:'«Космос уже не тот. Мы привыкли к открытиям».'}
+  ];
+  const {results}=await ask('!news космос');
+  assert.equal(results[0].title,'Космос сегодня');
+  assert.doesNotMatch(JSON.stringify(results[0]),/«Космос/);
+});
+
+test('новость без рубрикатора и фразы без контекста', async () => {
+  items=[{url:'https://example.org/a',title:'Запуск ракеты: Космос: Наука: Example.org',content:'Об этом сообщает РИА Новости. Запуск ракеты состоится в мае.'}];
+  const {results}=await ask('!news запуск');
+  assert.equal(results[0].title,'Запуск ракеты');
+  assert.match(results[0].description,/состоится в мае/);
 });

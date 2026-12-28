@@ -1,6 +1,6 @@
 import { cache, fetch } from 'sdk';
 import { card, sourceHost } from './card.js';
-import { excerpt } from './relevance.js';
+import { excerpt, sentences } from './relevance.js';
 
 const wikidata = 'https://www.wikidata.org/w/api.php?action=wbgetentities&format=json&';
 const headers = { 'User-Agent': 'GoogleItNowBot/1.0 (https://t.me/GoogleItNowBot)' };
@@ -72,7 +72,7 @@ export async function reference(query) {
   const lang = /^(who is|what is) /i.test(query) ? 'en' : 'ru';
   const base = 'https://' + lang + '.wikipedia.org';
   const data = await read(base + '/w/api.php?action=query&generator=search&gsrlimit=3&gsrsearch=' +
-    encodeURIComponent(subject) + '&prop=extracts%7Cpageprops%7Cpageimages&exlimit=3&exintro=1&explaintext=1&exchars=650&piprop=thumbnail&pithumbsize=144&format=json&formatversion=2');
+    encodeURIComponent(subject) + '&prop=extracts%7Cpageprops%7Cpageimages&exlimit=3&exintro=1&explaintext=1&exchars=1200&piprop=thumbnail&pithumbsize=144&format=json&formatversion=2');
   const pages = /** @type {any[]} */ (data.query?.pages ?? []);
   const page = pages.sort((a,b) => a.index - b.index).find(p => {
     if (!p.extract || p.pageprops?.disambiguation !== undefined) return false;
@@ -85,7 +85,9 @@ export async function reference(query) {
   const info = /^Q\d+$/.test(id) ? await details(id).catch(() => null) : null;
   const title = info?.person ? page.title.replace(/^([^,]+), (.+)$/, '$2 $1') : page.title;
   const intro = page.extract.replace(/\u0301/g,'').replace(/\s*\([^()\n]{1,200}\)(?= [—–])/g,'');
-  const summary = excerpt(intro.split(/(?<=[.!?])\s+(?=[\p{Lu}])/u)[0],title,subject);
+  const first = sentences(intro)[0];
+  const summary = excerpt(first,title,subject);
+  if (!summary && !info?.facts.length && !info?.website) return null;
   const url = base + '/wiki/' + encodeURIComponent(page.title.replace(/ /g,'_'));
   const result = card('wiki-' + page.pageid,title,summary,url,'web',{
     facts:info?.facts, entity:info?.facts.length ? id : undefined, website:info?.website, wiki:true

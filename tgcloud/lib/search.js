@@ -56,9 +56,9 @@ async function lookup(mode, query, key) {
   const results = [];
   const seen = new Set();
   const candidates = list.slice(0, 20);
-  const ordered = mode === 'web' ? rank(query, candidates.filter(item =>
+  const ordered = mode === 'web' || mode === 'news' ? rank(query, candidates.filter(item =>
     sourceHost(item?.url) && typeof item.title === 'string' && !/^https?:\/\//i.test(item.title)
-  )) : candidates;
+  ), mode === 'news') : candidates;
   for (const item of ordered) {
     const url = typeof item === 'string' ? item : item?.url;
     if (typeof url !== 'string' || seen.has(url)) continue;
@@ -73,7 +73,9 @@ async function lookup(mode, query, key) {
     const raw = typeof item.content === 'string' ? item.content : '';
     const price = mode === 'web' && /купить|цена|заказать|стоимость/i.test(title)
       ? raw.match(/(?:цена|стоимость)\s*[:–—-]?\s*((?:от )?\d[\d \u00a0]*(?:[.,]\d{1,2})?\s*(?:₽|руб\.?|€|\$))/i)?.[1] : undefined;
-    const result = card(mode + '-' + results.length, title, excerpt(raw,title,query), url, mode, {date,price});
+    const heading = mode === 'news' && title.toLowerCase().endsWith(sourceHost(url))
+      ? title.replace(/(?:: [^:]{1,32}){2,}$/, '') : title;
+    const result = card(mode + '-' + results.length, heading, excerpt(raw,title,query), url, mode, {date,price});
     if (!result) continue;
     if (mode === 'web' && sourceHost(item.favicon) && item.favicon.startsWith('https://')) {
       result.thumbnail_url = item.favicon;
@@ -88,7 +90,7 @@ async function lookup(mode, query, key) {
     if (mode === 'img' && /\.jpe?g(?:[?#]|$)/i.test(url)) {
       results.push({
         type: 'photo', id: result.id, photo_url: url, thumbnail_url: url,
-        title: result.title, caption: result.title, reply_markup: result.reply_markup
+        title: result.title, caption: result.title, caption_entities: [{type:'text_link', offset:0, length:result.title.length, url}]
       });
     } else {
       results.push(result);
@@ -99,7 +101,7 @@ async function lookup(mode, query, key) {
 
 /** @param {Mode} mode @param {string} query @param {number} page @param {number} userId */
 export async function search(mode, query, page, userId) {
-  const slot = 'last:rich2:' + mode + ':' + userId;
+  const slot = 'last:compact3:' + mode + ':' + userId;
   const hit = await cache.get(slot).catch(() => null);
   if (hit && typeof hit === 'object' && 'query' in hit && hit.query === query &&
       'results' in hit && Array.isArray(hit.results)) {

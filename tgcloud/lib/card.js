@@ -2,11 +2,14 @@
 function clean(value, limit) {
   if (typeof value !== 'string') return '';
   const text = value.replace(/[\u0000-\u0020\u202a-\u202e\u2066-\u2069\s]+/gu, ' ').trim();
-  const chars = Array.from(text);
-  if (chars.length <= limit) return text;
-  const cut = chars.slice(0, limit - 1).join('');
-  const space = cut.lastIndexOf(' ');
-  return (space > limit * 0.65 ? cut.slice(0, space) : cut) + '…';
+  return text.length <= limit ? text : '';
+}
+
+/** @param {string} title */
+function listTitle(title) {
+  if (title.length < 60) return title;
+  const first = title.split(/\s+[|—–]\s+|:\s+/u)[0];
+  return first.length >= 24 ? first : title;
 }
 
 /** @param {unknown} url */
@@ -27,46 +30,50 @@ export function sourceHost(url) {
  */
 export function card(id, title, snippet, url, mode = 'web', meta = {}) {
   const host = sourceHost(url);
-  const heading = clean(title, 96);
+  const heading = clean(title, 512).replace(/^(?:\p{Extended_Pictographic}\ufe0f?\s*)+/u,'') || clean(title,512);
   if (!host || typeof url !== 'string' || !heading) return null;
-  const body = clean(snippet, 210);
-  /** @type {import('@grammyjs/types').InputRichBlock<never>[]} */
-  const blocks = [{type:'heading',size:3,text:heading}];
   const fallback = id.startsWith('google-');
-  const label = meta.price ? 'Товар' : {web:'', video:'Видео', img:'Изображение', news:'Новость'}[mode];
-  const caption = [label, meta.date].filter(Boolean).join(' · ');
-  if (caption) blocks.push({type:'paragraph', text:{type:'italic',text:caption}});
-  if (body && !(meta.price && body.includes(meta.price) && body.length < meta.price.length + 18)) {
-    const lead = /^(.{2,65}?)( — | – | is )(.+)$/u.exec(body);
-    blocks.push({type:'paragraph', text: lead && (meta.wiki || mode === 'web')
-      ? [{type:'bold', text:lead[1]},lead[2]+lead[3]] : body});
-  }
   const facts = (meta.facts ?? []).slice();
-  if (meta.price) facts.push(['Цена в источнике',meta.price]);
-  if (facts.length) blocks.push({type:'list', items:facts.map(([key,value]) => ({
-    blocks:[{type:'paragraph',text:[{type:'bold',text:key},' · '+clean(value,100)]}]
-  }))});
-  /** @type {import('@grammyjs/types').RichText[]} */
-  const links = [{type:'url',text:meta.wiki ? 'Википедия' : host,url}];
-  if (meta.entity) links.push(' · ',{type:'url',text:'Викиданные',url:'https://www.wikidata.org/wiki/'+meta.entity});
-  if (meta.website) links.push(' · ',{type:'url',text:'Сайт',url:meta.website});
-  if (!fallback && mode === 'web') {
-    // Use the public title so a private search query never leaks into the message.
-    links.push(' · ',{type:'url',text:'Другие результаты',url:'https://www.google.com/search?q='+encodeURIComponent(heading)});
+  const birth = facts.findIndex(([key]) => key === 'Дата рождения');
+  const place = facts.findIndex(([key]) => key === 'Место рождения');
+  if (birth >= 0 && place >= 0) {
+    facts[birth] = ['Рождение', facts[birth][1] + ', ' + facts[place][1]];
+    facts.splice(place,1);
   }
-  if (body || facts.length) blocks.push({type:'divider'});
+  let body = clean(snippet, 600);
+  if (meta.price && body.includes(meta.price) && body.length < meta.price.length + 18) body = '';
+  if (meta.price && !body.includes(meta.price)) facts.push(['Цена',meta.price]);
+  const lead = mode === 'web' && /^(.{2,65}?)( — | – | is )(.+)$/u.exec(body);
+  const definition = lead && (meta.wiki || host.endsWith('.wikipedia.org') || heading.toLowerCase().startsWith(lead[1].toLowerCase()));
+  /** @type {import('@grammyjs/types').InputRichBlock<never>[]} */
+  const blocks = [];
+  if (lead && definition) {
+    blocks.push({type:'paragraph', text:[{type:'bold',text:lead[1]},lead[2]+lead[3]]});
+    body = lead[3];
+  } else {
+    blocks.push({type:'heading',size:3,text:heading});
+    if (body && body !== heading) blocks.push({type:'paragraph',text:body});
+  }
+  if (facts.length) blocks.push({type:'list',items:facts.map(([key,value]) => ({
+    blocks:[{type:'paragraph',text:[{type:'bold',text:key},' · '+clean(value,512)]}]
+  }))});
+
+  const source = meta.wiki ? 'Википедия' : host;
+  /** @type {import('@grammyjs/types').RichText[]} */
+  const links = [{type:'url',text:source,url}];
+  if (meta.date) links.push(' · '+meta.date);
+  if (meta.entity && facts.length) links.push(' · ',{type:'url',text:'Викиданные',url:'https://www.wikidata.org/wiki/'+meta.entity});
+  if (meta.website) links.push(' · ',{type:'url',text:sourceHost(meta.website),url:meta.website});
   blocks.push({type:'paragraph',text:links});
+
+  const preview = meta.price || clean(body, 155);
   /** @type {import('@grammyjs/types').InlineQueryResultArticle} */
   const result = {
-    type:'article', id, title:clean(heading,64),
-    description:[meta.wiki ? 'Википедия' : host,meta.date,meta.price,clean(body,95)].filter(Boolean).join(' · '),
+    type:'article', id, title:listTitle(heading),
+    description:[source,meta.date,preview].filter(Boolean).join(' · '),
     input_message_content:{rich_message:{skip_entity_detection:true,blocks}}
   };
   if (mode === 'img') result.thumbnail_url = url;
   if (fallback) result.url = url;
-  if (fallback || mode !== 'web') {
-    const action = {web:'Открыть поиск',img:'Открыть оригинал',news:'Читать новость',video:'Смотреть видео'}[mode];
-    result.reply_markup = {inline_keyboard:[[{text:action+' ↗',url}]]};
-  }
   return result;
 }

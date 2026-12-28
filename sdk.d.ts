@@ -2,6 +2,7 @@
 declare module "sdk" {
   type Options = import("@grammyjs/types").Opts<never>
   export const api: {
+    getMe(): Promise<{username:string}>
     answerInlineQuery(args: Options["answerInlineQuery"]): Promise<true>
     sendMessage(args: Options["sendMessage"]): Promise<unknown>
   }
