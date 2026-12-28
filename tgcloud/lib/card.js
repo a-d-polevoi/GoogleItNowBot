@@ -22,37 +22,51 @@ export function sourceHost(url) {
  * @param {unknown} snippet
  * @param {unknown} url
  * @param {import("./search.js").Mode} [mode]
+ * @param {{facts?: [string,string][], entity?: string, website?:string, wiki?:boolean, date?:string, price?:string}} [meta]
  * @returns {import('@grammyjs/types').InlineQueryResultArticle | null}
  */
-export function card(id, title, snippet, url, mode = 'web') {
+export function card(id, title, snippet, url, mode = 'web', meta = {}) {
   const host = sourceHost(url);
   const heading = clean(title, 96);
   if (!host || typeof url !== 'string' || !heading) return null;
   const body = clean(snippet, 210);
-  /** @type {import('@grammyjs/types').InputRichMessageContent} */
-  const content = {
-    rich_message: {
-      skip_entity_detection: true,
-      blocks: [
-        { type: 'heading', size: 3, text: heading },
-        ...(body ? [{ type: /** @type {const} */ ('paragraph'), text: body }] : []),
-        { type: 'paragraph', text: { type: 'url', text: host, url } }
-      ]
-    }
-  };
-  if (mode === 'web' && !id.startsWith('google-')) {
-    return {
-      type: 'article', id, title: clean(heading, 64),
-      description: body ? host + ' · ' + clean(body, 95) : host,
-      input_message_content: content
-    };
+  /** @type {import('@grammyjs/types').InputRichBlock<never>[]} */
+  const blocks = [{type:'heading',size:3,text:heading}];
+  const fallback = id.startsWith('google-');
+  const label = meta.price ? 'Товар' : {web:'', video:'Видео', img:'Изображение', news:'Новость'}[mode];
+  const caption = [label, meta.date].filter(Boolean).join(' · ');
+  if (caption) blocks.push({type:'paragraph', text:{type:'italic',text:caption}});
+  if (body && !(meta.price && body.includes(meta.price) && body.length < meta.price.length + 18)) {
+    const lead = /^(.{2,65}?)( — | – | is )(.+)$/u.exec(body);
+    blocks.push({type:'paragraph', text: lead && (meta.wiki || mode === 'web')
+      ? [{type:'bold', text:lead[1]},lead[2]+lead[3]] : body});
   }
-  const action = { web: 'Открыть сайт', img: 'Открыть оригинал', news: 'Читать новость', video: 'Смотреть видео' }[mode];
-  return {
-    type: 'article', id, title: heading, url,
-    ...(mode === 'img' && { thumbnail_url: url }),
-    description: body ? host + ' · ' + clean(body, 140) : host,
-    input_message_content: content,
-    reply_markup: { inline_keyboard: [[{ text: action + ' ↗', url }]] }
+  const facts = (meta.facts ?? []).slice();
+  if (meta.price) facts.push(['Цена в источнике',meta.price]);
+  if (facts.length) blocks.push({type:'list', items:facts.map(([key,value]) => ({
+    blocks:[{type:'paragraph',text:[{type:'bold',text:key},' · '+clean(value,100)]}]
+  }))});
+  /** @type {import('@grammyjs/types').RichText[]} */
+  const links = [{type:'url',text:meta.wiki ? 'Википедия' : host,url}];
+  if (meta.entity) links.push(' · ',{type:'url',text:'Викиданные',url:'https://www.wikidata.org/wiki/'+meta.entity});
+  if (meta.website) links.push(' · ',{type:'url',text:'Сайт',url:meta.website});
+  if (!fallback && mode === 'web') {
+    // Use the public title so a private search query never leaks into the message.
+    links.push(' · ',{type:'url',text:'Другие результаты',url:'https://www.google.com/search?q='+encodeURIComponent(heading)});
+  }
+  if (body || facts.length) blocks.push({type:'divider'});
+  blocks.push({type:'paragraph',text:links});
+  /** @type {import('@grammyjs/types').InlineQueryResultArticle} */
+  const result = {
+    type:'article', id, title:clean(heading,64),
+    description:[meta.wiki ? 'Википедия' : host,meta.date,meta.price,clean(body,95)].filter(Boolean).join(' · '),
+    input_message_content:{rich_message:{skip_entity_detection:true,blocks}}
   };
+  if (mode === 'img') result.thumbnail_url = url;
+  if (fallback) result.url = url;
+  if (fallback || mode !== 'web') {
+    const action = {web:'Открыть поиск',img:'Открыть оригинал',news:'Читать новость',video:'Смотреть видео'}[mode];
+    result.reply_markup = {inline_keyboard:[[{text:action+' ↗',url}]]};
+  }
+  return result;
 }

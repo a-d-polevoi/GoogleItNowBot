@@ -71,6 +71,8 @@ export function rank(query, hits) {
     if (target.includes(host.split('.')[0])) score += 0.10;
     if (title.some(t => /^(книг|скачать|купить|магазин|каталог|реферат|абсурдопедия|гороскоп)/.test(t)
         && !intent.some(i => i.startsWith(t.slice(0,4))))) score -= 0.4;
+    if (/^(docs|developer|support|learn|help)\./.test(host) && /^(как |how )/i.test(query)) score += 0.13;
+    if (/^(?:архивы|тег|метка|результаты поиска) /i.test(hit.title)) score -= 0.28;
     if (host.endsWith('.livejournal.com') && !intent.includes('livejournal')) score -= 0.12;
     if (/^(vk\.com|ok\.ru|pinterest\.com|t\.me)$/.test(host) && !intent.includes(host.split('.')[0])) score -= 0.14;
     if (!hit.content) score -= 0.06;
@@ -82,7 +84,9 @@ export function rank(query, hits) {
   const unique = [];
   for (const {hit, host, score} of ranked) {
     const key = words(hit.title).join(' ');
-    const url = hit.url.split('#')[0].replace(/\/$/, '');
+    const [path, params] = hit.url.split('#')[0].split('?');
+    const useful = params?.split('&').filter(p => !/^(?:utm_\w+|gclid|fbclid|yclid)=/i.test(p)).join('&');
+    const url = path.replace(/\/$/, '') + (useful ? '?' + useful : '');
     if (urls.has(url) || (key.length > 12 && titles.has(key))) continue;
     urls.add(url);
     titles.add(key);

@@ -1,4 +1,5 @@
 import { fetch, kv, cache } from 'sdk';
+import { reference } from './reference.js';
 import { excerpt, rank } from './relevance.js';
 import { card, sourceHost } from './card.js';
 
@@ -19,6 +20,16 @@ export function fallback(mode, query) {
   const tab = { web: '', img: '&tbm=isch', news: '&tbm=nws', video: '&tbm=vid' };
   const url = 'https://www.google.com/search?q=' + encodeURIComponent(query) + tab[mode];
   return card('google-' + mode, query, '', url);
+}
+
+// Tavily supplies RFC 1123 news timestamps. Display dates in UTC consistently.
+/** @param {unknown} value */
+function newsDate(value) {
+  if (typeof value !== 'string') return undefined;
+  const time = Date.parse(value);
+  if (!Number.isFinite(time)) return undefined;
+  const [year,month,day] = new Date(time).toISOString().slice(0,10).split('-');
+  return [day,month,year].join('.');
 }
 
 /** @param {Mode} mode @param {string} query @param {string} key */
@@ -58,12 +69,18 @@ async function lookup(mode, query, key) {
     }
     const title = mode === 'img' ? item.description || query : item.title;
     if (typeof title !== 'string') continue;
-    const date = mode === 'news' && typeof item.published_date === 'string' ? item.published_date + ' · ' : '';
-    const body = date + (typeof item.content === 'string' ? excerpt(item.content, title, query) : '');
-    const result = card(mode + '-' + results.length, title, body, url, mode);
+    const date = mode === 'news' ? newsDate(item.published_date) : undefined;
+    const raw = typeof item.content === 'string' ? item.content : '';
+    const price = mode === 'web' && /купить|цена|заказать|стоимость/i.test(title)
+      ? raw.match(/(?:цена|стоимость)\s*[:–—-]?\s*((?:от )?\d[\d \u00a0]*(?:[.,]\d{1,2})?\s*(?:₽|руб\.?|€|\$))/i)?.[1] : undefined;
+    const result = card(mode + '-' + results.length, title, excerpt(raw,title,query), url, mode, {date,price});
     if (!result) continue;
     if (mode === 'web' && sourceHost(item.favicon) && item.favicon.startsWith('https://')) {
       result.thumbnail_url = item.favicon;
+    }
+    if (mode === 'video' && /^(?:www\.|m\.)?(?:youtube\.com|youtu\.be)$/.test(sourceHost(url))) {
+      const videoId = /(?:[?&]v=|youtu\.be\/|\/shorts\/|\/embed\/)([\w-]{11})(?:[?&#/]|$)/.exec(url)?.[1];
+      if (videoId) result.thumbnail_url = 'https://i.ytimg.com/vi/' + videoId + '/mqdefault.jpg';
     }
     seen.add(url);
     // Inline rich media requires an existing Telegram file_id. Only the photo
@@ -82,7 +99,7 @@ async function lookup(mode, query, key) {
 
 /** @param {Mode} mode @param {string} query @param {number} page @param {number} userId */
 export async function search(mode, query, page, userId) {
-  const slot = 'last:v2:' + mode + ':' + userId;
+  const slot = 'last:rich2:' + mode + ':' + userId;
   const hit = await cache.get(slot).catch(() => null);
   if (hit && typeof hit === 'object' && 'query' in hit && hit.query === query &&
       'results' in hit && Array.isArray(hit.results)) {
@@ -90,16 +107,42 @@ export async function search(mode, query, page, userId) {
   }
   // An expired or superseded continuation must never consume another credit.
   if (page > 1) return { results: [] };
-  const key = await kv.get('tavily.key');
-  if (typeof key !== 'string' || !key) throw new Error('Search not configured');
   const count = await cache.incr('search:' + userId, 1, { ttl: 60 });
   if (count > 10) return { limited: 'Попробуйте через минуту' };
-  const month = new Date().toISOString().slice(0, 7);
-  const used = await kv.incr('budget:' + month, 1);
-  if (used > monthlyLimit) return { limited: 'Месячный лимит исчерпан' };
-
-  const results = await lookup(mode, query, key);
+  const [referenceHit, web] = await Promise.all([
+    mode === 'web' ? reference(query).catch(() => null) : null,
+    provider(mode, query).catch(() => null)
+  ]);
+  const wiki = referenceHit?.result;
+  if (!wiki && !web) throw new Error('Search unavailable');
+  if (!wiki && web?.limited) return { limited: web.limited };
+  const results = web?.results ?? [];
+  if (wiki) {
+    // Replace the matching encyclopedia result without hiding unrelated pages.
+    const normalized = (/** @type {string} */ title) =>
+      title.toLowerCase().split(/ [—–-] /)[0].split(/[^\p{L}\d]+/u).filter(Boolean).sort().join(' ');
+    const site = referenceHit.site;
+    for (let i = results.length - 1; i >= 0; i--) {
+      const row = results[i];
+      const sameTitle = normalized(row.title ?? '') === normalized(wiki.title);
+      const sameSite = site && row.description?.split(' · ')[0] === site.description;
+      if (sameTitle && (sameSite || row.description?.includes('wikipedia.org'))) results.splice(i,1);
+    }
+    results.unshift(wiki);
+    if (site) results.splice(/официальный сайт|official website/i.test(query) ? 0 : 1,0,site);
+    results.splice(20);
+  }
   // Telegram cache values are capped at 64 KB. Keep the first page usable on failure.
   const stored = await cache.set(slot, { query, results }, { ttl: 600 }).catch(() => false);
   return { results: results.slice(0, 10), more: stored && results.length > 10 };
+}
+
+/** @param {Mode} mode @param {string} query */
+async function provider(mode, query) {
+  const key = await kv.get('tavily.key');
+  if (typeof key !== 'string' || !key) throw new Error('Search not configured');
+  const month = new Date().toISOString().slice(0, 7);
+  const used = await kv.incr('budget:' + month, 1);
+  if (used > monthlyLimit) return { limited: 'Месячный лимит исчерпан' };
+  return { results: await lookup(mode, query, key) };
 }

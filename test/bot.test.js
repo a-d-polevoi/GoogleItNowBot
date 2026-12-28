@@ -24,6 +24,7 @@ sdk.fetch = (...args) => request(...args);
 beforeEach(() => {
   reset();
   request = async (url, init) => {
+    if (url.includes('.wikipedia.org/')) return {ok:true, json:async () => ({query:{pages:[]}})};
     calls.push({url, ...init});
     return {ok: true, json: async () => ({results: items, images: items})};
   };
@@ -54,7 +55,9 @@ test('запрос, фильтрация ссылок и нативные rich-�
   assert.deepEqual(answer.results[0].input_message_content.rich_message.blocks, [
     {type:'heading',size:3,text:items[0].title},
     {type:'paragraph',text:'Текст статьи'},
-    {type:'paragraph',text:{type:'url',text:'example.org',url:items[0].url}}
+    {type:'divider'},
+    {type:'paragraph',text:[{type:'url',text:'example.org',url:items[0].url},' · ',
+      {type:'url',text:'Другие результаты',url:'https://www.google.com/search?q='+encodeURIComponent(items[0].title)}]}
   ]);
   assert.equal(answer.is_personal, true);
 });
@@ -101,7 +104,7 @@ test('новости содержат дату', async () => {
   const {results} = await ask('!news космос');
   assert.equal(JSON.parse(calls[0].body).topic, 'news');
   assert.equal(JSON.parse(calls[0].body).time_range, 'week');
-  assert.match(results[0].description, /2026-03-15/);
+  assert.match(results[0].description, /15\.03\.2026/);
 });
 test('префикс не входит в минимальную длину запроса', async () => {
   assert.deepEqual((await ask('!video я')).results, []);
@@ -159,8 +162,8 @@ test('поиск человека ставит биографию выше ка�
   assert.equal(first.url, undefined);
   assert.equal(first.reply_markup, undefined);
   const blocks = first.input_message_content.rich_message.blocks;
-  assert.equal(blocks[1].text, 'Линус Бенедикт Торвальдс — программист, создатель ядра Linux.');
-  assert.equal(blocks[2].text.url, wiki.url);
+  assert.deepEqual(blocks[1].text, [{type:'bold',text:'Линус Бенедикт Торвальдс'},' — программист, создатель ядра Linux.']);
+  assert.equal(blocks.at(-1).text[0].url, wiki.url);
   answers = [];
   assert.match((await ask('Линус Торвальдс книги')).results[0].title, /Книги/);
 });
@@ -178,4 +181,57 @@ test('неизвестный источник миниатюры и пустой
   const {results} = await ask();
   assert.equal(results.length, 1);
   assert.equal(results[0].thumbnail_url, undefined);
+});
+
+function mockReference(title, extract, claims, names = {}) {
+  const provider = request;
+  request = async (url, init) => {
+    if (url.startsWith('https://api.tavily.com/')) return provider(url, init);
+    const page = {pageid:123,title,extract,pageprops:{wikibase_item:'Q42'}};
+    if (url.includes('.wikipedia.org/')) return {ok:true,json:async()=>({query:{pages:[page]}})};
+    if (url.includes('props=labels')) return {ok:true,json:async()=>({entities:names})};
+    return {ok:true,json:async()=>({entities:{Q42:{claims}}})};
+  };
+}
+const claim = value => [{rank:'normal',mainsnak:{datavalue:{value}}}];
+
+test('биография без Tavily показывает факты, подтверждённые Викиданными', async () => {
+  sdk.kv.incr = async () => 901;
+  mockReference('Торвальдс, Линус','Линус Торвальдс — создатель ядра Linux.',{
+    P31:claim({id:'Q5'}), P19:claim({id:'Q1757'}),
+    P569:claim({time:'+1969-12-28T00:00:00Z',precision:11,calendarmodel:'http://www.wikidata.org/entity/Q1985727'})
+  },{Q1757:{labels:{ru:{value:'Хельсинки'}}}});
+  const {results} = await ask('Кто такой Линус Торвальдс?');
+  assert.equal(results[0].title,'Линус Торвальдс');
+  const blocks = results[0].input_message_content.rich_message.blocks;
+  assert.deepEqual(blocks.map(b=>b.type),['heading','paragraph','list','divider','paragraph']);
+  assert.deepEqual(blocks[2].items.map(i=>i.blocks[0].text[1]),[' · 28 декабря 1969',' · Хельсинки']);
+  assert.ok(blocks.at(-1).text.some(link=>link.url==='https://www.wikidata.org/wiki/Q42'));
+  assert.equal(calls.length,0);
+});
+
+test('поиск сайта организации ставит адрес из Викиданных первым',async()=>{
+  mockReference('Example','Example — компания.',{P856:claim('https://example.org/')});
+  const {results} = await ask('Example официальный сайт');
+  assert.equal(results[0].description,'example.org');
+  assert.equal(results[1].title,'Example');
+  assert.ok(!results[1].input_message_content.rich_message.blocks.some(b=>b.type==='list'));
+});
+
+test('похожее название статьи не подменяет конкретный запрос',async()=>{
+  mockReference('Пример','Пример — понятие.',{});
+  assert.equal((await ask('Пример книги')).results[0].id,'web-0');
+});
+
+test('разные трекеры не дублируют страницу',async()=>{
+  items.push({title:'Другое название',url:items[0].url+'&utm_source=test'});
+  assert.equal((await ask()).results.length,1);
+});
+
+test('цена появляется только при явном указании в источнике',async()=>{
+  items=[{title:'Купить монитор',url:'https://example.org/1',content:'Цена: 15 990 ₽.'},
+    {title:'Купить ноутбук',url:'https://example.org/2',content:'Кэшбэк до 500 ₽.'}];
+  const {results}=await ask('купить монитор');
+  assert.equal(results[0].input_message_content.rich_message.blocks.find(b=>b.type==='list').items[0].blocks[0].text[1],' · 15 990 ₽');
+  assert.ok(!results[1].input_message_content.rich_message.blocks.some(b=>b.type==='list'));
 });
