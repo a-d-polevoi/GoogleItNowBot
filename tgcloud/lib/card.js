@@ -3,7 +3,17 @@ function clean(value, limit) {
   if (typeof value !== 'string') return '';
   const text = value.replace(/[\u0000-\u0020\u202a-\u202e\u2066-\u2069\s]+/gu, ' ').trim();
   const chars = Array.from(text);
-  return chars.length > limit ? chars.slice(0, limit - 1).join('') + '…' : text;
+  if (chars.length <= limit) return text;
+  const cut = chars.slice(0, limit - 1).join('');
+  const space = cut.lastIndexOf(' ');
+  return (space > limit * 0.65 ? cut.slice(0, space) : cut) + '…';
+}
+
+/** @param {unknown} url */
+export function sourceHost(url) {
+  if (typeof url !== 'string' || url.length > 2048 || /[\s\\\x00-\x1f]/u.test(url)) return '';
+  const host = /^https?:\/\/([a-z0-9.-]+)(?:[/?#]|$)/i.exec(url)?.[1];
+  return host?.includes('.') ? host.toLowerCase().replace(/^www\./,'') : '';
 }
 
 /**
@@ -15,11 +25,10 @@ function clean(value, limit) {
  * @returns {import('@grammyjs/types').InlineQueryResultArticle | null}
  */
 export function card(id, title, snippet, url, mode = 'web') {
-  if (typeof url !== 'string' || url.length > 2048 || /[\s\\\x00-\x1f]/u.test(url)) return null;
-  const host = /^https?:\/\/([a-z0-9.-]+)(?:[/?#]|$)/i.exec(url)?.[1];
-  const heading = clean(title, 120);
-  if (!host || !host.includes('.') || !heading) return null;
-  const body = clean(snippet, 480);
+  const host = sourceHost(url);
+  const heading = clean(title, 96);
+  if (!host || typeof url !== 'string' || !heading) return null;
+  const body = clean(snippet, 210);
   /** @type {import('@grammyjs/types').InputRichMessageContent} */
   const content = {
     rich_message: {
@@ -31,6 +40,13 @@ export function card(id, title, snippet, url, mode = 'web') {
       ]
     }
   };
+  if (mode === 'web' && !id.startsWith('google-')) {
+    return {
+      type: 'article', id, title: clean(heading, 64),
+      description: body ? host + ' · ' + clean(body, 95) : host,
+      input_message_content: content
+    };
+  }
   const action = { web: 'Открыть сайт', img: 'Открыть оригинал', news: 'Читать новость', video: 'Смотреть видео' }[mode];
   return {
     type: 'article', id, title: heading, url,

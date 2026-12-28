@@ -11,7 +11,7 @@ export default async function inlineQuery(input) {
   if ([...query].length < 3) {
     return api.answerInlineQuery({
       ...base, results: [],
-      button: { text: 'Введите хотя бы 3 символа · Помощь', start_parameter: 'help' }
+      ...(query ? {} : { button: { text: 'Как пользоваться поиском', start_parameter: 'help' } })
     });
   }
 

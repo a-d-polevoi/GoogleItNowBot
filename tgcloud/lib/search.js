@@ -1,5 +1,6 @@
 import { fetch, kv, cache } from 'sdk';
-import { card } from './card.js';
+import { excerpt, rank } from './relevance.js';
+import { card, sourceHost } from './card.js';
 
 /** @typedef {'web'|'img'|'news'|'video'} Mode */
 const videoDomains = ['youtube.com', 'youtu.be', 'rutube.ru', 'vimeo.com', 'vkvideo.ru'];
@@ -28,6 +29,7 @@ async function lookup(mode, query, key) {
     body: JSON.stringify({
       query, search_depth: 'basic', max_results: 20,
       topic: mode === 'news' ? 'news' : 'general',
+      ...(mode === 'web' && { include_favicon: true }),
       ...(mode === 'news' && { time_range: 'week' }),
       ...(mode === 'img' && { include_images: true }),
       ...(mode === 'video' && { include_domains: videoDomains })
@@ -42,7 +44,11 @@ async function lookup(mode, query, key) {
   /** @type {Array<import('@grammyjs/types').InlineQueryResultArticle | import('@grammyjs/types').InlineQueryResultPhoto>} */
   const results = [];
   const seen = new Set();
-  for (const item of list.slice(0, 20)) {
+  const candidates = list.slice(0, 20);
+  const ordered = mode === 'web' ? rank(query, candidates.filter(item =>
+    sourceHost(item?.url) && typeof item.title === 'string' && !/^https?:\/\//i.test(item.title)
+  )) : candidates;
+  for (const item of ordered) {
     const url = typeof item === 'string' ? item : item?.url;
     if (typeof url !== 'string' || seen.has(url)) continue;
     if (mode === 'img' && !url.startsWith('https://')) continue;
@@ -51,10 +57,14 @@ async function lookup(mode, query, key) {
       if (!videoDomains.some(d => host === d || host?.endsWith('.' + d))) continue;
     }
     const title = mode === 'img' ? item.description || query : item.title;
+    if (typeof title !== 'string') continue;
     const date = mode === 'news' && typeof item.published_date === 'string' ? item.published_date + ' · ' : '';
-    const body = date + (typeof item.content === 'string' ? item.content : '');
+    const body = date + (typeof item.content === 'string' ? excerpt(item.content, title, query) : '');
     const result = card(mode + '-' + results.length, title, body, url, mode);
     if (!result) continue;
+    if (mode === 'web' && sourceHost(item.favicon) && item.favicon.startsWith('https://')) {
+      result.thumbnail_url = item.favicon;
+    }
     seen.add(url);
     // Inline rich media requires an existing Telegram file_id. Only the photo
     // result type accepts an external JPEG. Other formats keep the linked card.
@@ -72,7 +82,7 @@ async function lookup(mode, query, key) {
 
 /** @param {Mode} mode @param {string} query @param {number} page @param {number} userId */
 export async function search(mode, query, page, userId) {
-  const slot = 'last:' + mode + ':' + userId;
+  const slot = 'last:v2:' + mode + ':' + userId;
   const hit = await cache.get(slot).catch(() => null);
   if (hit && typeof hit === 'object' && 'query' in hit && hit.query === query &&
       'results' in hit && Array.isArray(hit.results)) {

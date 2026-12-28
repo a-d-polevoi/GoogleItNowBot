@@ -41,7 +41,7 @@ async function ask(query = '  тест   поиска ', offset = '') {
 }
 
 test('короткий запрос не отправляется провайдеру', async () => {
-  assert.equal((await ask('😀я')).button.start_parameter, 'help');
+  assert.equal((await ask('😀я')).button, undefined);
   assert.equal(calls.length, 0);
 });
 test('запрос, фильтрация ссылок и нативные rich-блоки', async () => {
@@ -49,7 +49,7 @@ test('запрос, фильтрация ссылок и нативные rich-�
   const answer = await ask();
   assert.equal(calls[0].url, 'https://api.tavily.com/search');
   assert.equal(calls[0].headers.Authorization, 'Bearer fixture');
-  assert.deepEqual(JSON.parse(calls[0].body), {query:'тест поиска',topic:'general',max_results:20,search_depth:'basic'});
+  assert.deepEqual(JSON.parse(calls[0].body), {query:'тест поиска',topic:'general',max_results:20,search_depth:'basic',include_favicon:true});
   assert.equal(answer.results.length, 1);
   assert.deepEqual(answer.results[0].input_message_content.rich_message.blocks, [
     {type:'heading',size:3,text:items[0].title},
@@ -138,4 +138,44 @@ test('справка в личном чате', async () => {
   for (const type of ['group','private']) await message({chat:{id:5,type},text:'/start help'});
   assert.equal(messages.length,1);
   assert.ok(messages[0].reply_markup.inline_keyboard[0][0].switch_inline_query_current_chat);
+});
+
+test('поиск человека ставит биографию выше каталога и очищает текст', async () => {
+  const wiki = {
+    title: 'Торвальдс, Линус — Википедия', url: 'https://ru.wikipedia.org/wiki/Torvalds',
+    favicon: 'https://ru.wikipedia.org/favicon.ico', score: 0.778,
+    content: '# Торвальдс, Линус\nЛи́нус Бенедикт То́рвальдс (швед. Linus Benedict Torvalds МФА: о файле) — программист, создатель ядра Linux. Ещё текст. [...]\n## Биография\nправить код]\nРодился в Хельсинки.'
+  };
+  items = [
+    { title: 'Торвальдс Линус. Книги онлайн', url: 'https://example.org/books', score: 0.815 },
+    { title: 'Линус Торвальдс — Абсурдопедия', url: 'https://example.com/joke', score: 0.80 },
+    wiki, {...wiki, url:wiki.url + '#section'}
+  ];
+  const {results} = await ask('Линус Торвальдс');
+  assert.equal(results.length, 3);
+  const first = results[0];
+  assert.equal(first.title, wiki.title);
+  assert.equal(first.thumbnail_url, wiki.favicon);
+  assert.equal(first.url, undefined);
+  assert.equal(first.reply_markup, undefined);
+  const blocks = first.input_message_content.rich_message.blocks;
+  assert.equal(blocks[1].text, 'Линус Бенедикт Торвальдс — программист, создатель ядра Linux.');
+  assert.equal(blocks[2].text.url, wiki.url);
+  answers = [];
+  assert.match((await ask('Линус Торвальдс книги')).results[0].title, /Книги/);
+});
+
+test('инструкции сохраняют действие и не показывают разметку', async () => {
+  items[0].content = '## Инструкция\nImage 1: logo\nЧто здесь происходит: --id Git.Git --source winget.\nСкачайте **Git** для [Windows](https://example.org) с официального сайта.';
+  const {results} = await ask('как установить Git на Windows');
+  assert.equal(results[0].input_message_content.rich_message.blocks[1].text,
+    'Скачайте Git для Windows с официального сайта.');
+});
+
+test('неизвестный источник миниатюры и пустой заголовок не ломают выдачу', async () => {
+  items[0].favicon = 'javascript:example';
+  items.push({url:'https://example.com'}, {url:'https://example.net',title:'https://example.net'});
+  const {results} = await ask();
+  assert.equal(results.length, 1);
+  assert.equal(results[0].thumbnail_url, undefined);
 });
