@@ -28,7 +28,8 @@ async function lookup(mode, query, key) {
     body: JSON.stringify({
       query, search_depth: 'basic', max_results: 20,
       topic: mode === 'news' ? 'news' : 'general',
-      ...(mode === 'img' && { include_images: true, include_image_descriptions: true }),
+      ...(mode === 'news' && { time_range: 'week' }),
+      ...(mode === 'img' && { include_images: true }),
       ...(mode === 'video' && { include_domains: videoDomains })
     })
   });

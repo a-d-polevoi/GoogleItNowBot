@@ -80,6 +80,7 @@ test('картинки с описанием и без него', async () => {
   const body = JSON.parse(calls[0].body);
   assert.equal(body.query, 'море');
   assert.equal(body.include_images, true);
+  assert.equal(body.include_image_descriptions, undefined);
   assert.equal(results[0].thumbnail_url, items[0]);
   assert.equal(results[0].type, 'photo');
   assert.equal(results[0].photo_url, items[0]);
@@ -99,6 +100,7 @@ test('новости содержат дату', async () => {
   items[0].published_date = '2026-03-15';
   const {results} = await ask('!news космос');
   assert.equal(JSON.parse(calls[0].body).topic, 'news');
+  assert.equal(JSON.parse(calls[0].body).time_range, 'week');
   assert.match(results[0].description, /2026-03-15/);
 });
 test('префикс не входит в минимальную длину запроса', async () => {
