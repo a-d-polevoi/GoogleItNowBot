@@ -1,0 +1,139 @@
+import { registerHooks } from 'node:module';
+import { test, beforeEach } from 'node:test';
+import assert from 'node:assert/strict';
+
+const sdk = { api: {}, kv: {}, cache: {} };
+globalThis.testSdk = sdk;
+const stub = 'data:text/javascript,export const {api,kv,fetch,cache}=globalThis.testSdk';
+let calls, answers, messages, items;
+function reset() {
+  calls = []; answers = []; messages = [];
+  items = [{ title: 'Пример <b>&', content: 'Текст   статьи', url: 'https://example.org/a?x=1&y=2' }];
+  sdk.api.answerInlineQuery = async value => answers.push(value);
+  sdk.api.sendMessage = async value => messages.push(value);
+  sdk.kv.get = async () => 'fixture';
+  sdk.cache.incr = async () => 1;
+  sdk.kv.incr = async () => 1;
+  const store = new Map();
+  sdk.cache.get = async slot => store.get(slot);
+  sdk.cache.set = async (slot, value) => { store.set(slot, value); return true; };
+}
+reset();
+let request;
+sdk.fetch = (...args) => request(...args);
+beforeEach(() => {
+  reset();
+  request = async (url, init) => {
+    calls.push({url, ...init});
+    return {ok: true, json: async () => ({results: items, images: items})};
+  };
+});
+registerHooks({resolve(name, context, next) {
+  return name === 'sdk' ? {url: stub, shortCircuit: true} : next(name, context);
+}});
+const {default: inline} = await import('../tgcloud/handlers/inline_query.js');
+const {default: message} = await import('../tgcloud/handlers/message.js');
+async function ask(query = '  тест   поиска ', offset = '') {
+  await inline({query, offset, id: 'abc', from: {id: 42}});
+  assert.equal(answers.length, 1);
+  assert.equal(answers[0].inline_query_id, 'abc');
+  return answers[0];
+}
+
+test('короткий запрос не отправляется провайдеру', async () => {
+  assert.equal((await ask('😀я')).button.start_parameter, 'help');
+  assert.equal(calls.length, 0);
+});
+test('запрос, фильтрация ссылок и нативные rich-блоки', async () => {
+  items.push(items[0], null, ...['javascript:alert(1)', 'https://a.ru@b.ru/', 'tg://a.ru'].map(link => ({url:link,title:'x'})));
+  const answer = await ask();
+  assert.equal(calls[0].url, 'https://api.tavily.com/search');
+  assert.equal(calls[0].headers.Authorization, 'Bearer fixture');
+  assert.deepEqual(JSON.parse(calls[0].body), {query:'тест поиска',topic:'general',max_results:20,search_depth:'basic'});
+  assert.equal(answer.results.length, 1);
+  assert.deepEqual(answer.results[0].input_message_content.rich_message.blocks, [
+    {type:'heading',size:3,text:items[0].title},
+    {type:'paragraph',text:'Текст статьи'},
+    {type:'paragraph',text:{type:'url',text:'example.org',url:items[0].url}}
+  ]);
+  assert.equal(answer.is_personal, true);
+});
+test('две страницы и повтор запроса используют один кредит', async () => {
+  items = Array.from({length:20}, (_,i) => ({title:'x',url:'https://example.org/'+i}));
+  const first = await ask();
+  assert.equal(first.next_offset, '2');
+  answers = [];
+  const second = await ask('тест поиска', '2');
+  assert.equal(second.next_offset, '');
+  assert.equal(new Set([...first.results, ...second.results].map(r => r.id)).size, 20);
+  answers = [];
+  await ask();
+  assert.equal(calls.length, 1);
+});
+test('просроченная страница не расходует кредит', async () => {
+  assert.deepEqual((await ask('xyz', '2')).results, []);
+  assert.equal(calls.length, 0);
+});
+test('картинки с описанием и без него', async () => {
+  items = ['https://example.org/a.jpg', {url:'https://example.org/b.webp',description:'Фото'}];
+  const {results} = await ask('!IMG  море');
+  const body = JSON.parse(calls[0].body);
+  assert.equal(body.query, 'море');
+  assert.equal(body.include_images, true);
+  assert.equal(results[0].thumbnail_url, items[0]);
+  assert.equal(results[0].type, 'photo');
+  assert.equal(results[0].photo_url, items[0]);
+  assert.equal(results[1].type, 'article');
+  assert.equal(results[1].thumbnail_url, items[1].url);
+  assert.ok(results[1].input_message_content.rich_message.blocks.every(b => b.type !== 'photo'));
+  assert.equal(results[1].title, 'Фото');
+});
+test('видео ограничено видеоплощадками', async () => {
+  items.push({title:'Клип',url:'https://www.youtube.com/watch?v=abc'});
+  const {results} = await ask('!video кошки');
+  assert.ok(JSON.parse(calls[0].body).include_domains.includes('youtube.com'));
+  assert.equal(results.length, 1);
+  assert.equal(results[0].title, 'Клип');
+});
+test('новости содержат дату', async () => {
+  items[0].published_date = '2026-03-15';
+  const {results} = await ask('!news космос');
+  assert.equal(JSON.parse(calls[0].body).topic, 'news');
+  assert.match(results[0].description, /2026-03-15/);
+});
+test('префикс не входит в минимальную длину запроса', async () => {
+  assert.deepEqual((await ask('!video я')).results, []);
+  assert.equal(calls.length, 0);
+});
+test('месячный лимит останавливает запросы и сохраняет категорию', async () => {
+  sdk.kv.incr = async () => 901;
+  const {results} = await ask('!news космос');
+  assert.match(results[0].url, /tbm=nws/);
+  assert.match(results[0].description, /Месячный/);
+  assert.equal(calls.length, 0);
+});
+test('неверная страница', async () => {
+  assert.deepEqual((await ask('abc','-2')).results,[]);
+  assert.equal(calls.length,0);
+});
+for (const mode of ['quota','empty','offline','key','http']) test('запасная ссылка — ' + mode, async () => {
+  if (mode === 'quota') sdk.cache.incr = async () => 21;
+  if (mode === 'empty') items = [];
+  if (mode === 'offline') request = async () => {throw Error()};
+  if (mode === 'key') sdk.kv.get = async () => null;
+  if (mode === 'http') request = async () => ({ok:false});
+  const result = await ask('a&b');
+  assert.equal(result.results[0].url,'https://www.google.com/search?q=a%26b');
+  assert.equal(result.cache_time,0);
+  if (['quota','key'].includes(mode)) assert.equal(calls.length,0);
+});
+test('ошибка Telegram не вызывает повторную отправку', async () => {
+  sdk.api.answerInlineQuery = async value => { answers.push(value); throw Error('expired'); };
+  await assert.rejects(ask(), /expired/);
+  assert.equal(answers.length,1);
+});
+test('справка в личном чате', async () => {
+  for (const type of ['group','private']) await message({chat:{id:5,type},text:'/start help'});
+  assert.equal(messages.length,1);
+  assert.ok(messages[0].reply_markup.inline_keyboard[0][0].switch_inline_query_current_chat);
+});

@@ -1,0 +1,20 @@
+{
+  "name": "google-it-now-bot",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test",
+    "check": "tsc --noEmit",
+    "deploy": "npm run check && npm test && tgcloud push",
+    "configure": "node scripts/configure.js"
+  },
+  "devDependencies": {
+    "@grammyjs/types": "5.2.0",
+    "@tgcloud/cli": "0.3.0",
+    "@types/node": "24.19.5",
+    "typescript": "7.1.2"
+  },
+  "engines": {
+    "node": ">=24"
+  }
+}

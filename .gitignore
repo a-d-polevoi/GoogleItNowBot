@@ -1,0 +1,10 @@
+node_modules/
+.env*
+.tgcloud/
+!.env.example
+coverage/
+*.log
+*.tsbuildinfo
+.DS_Store
+.idea/
+.vscode/
