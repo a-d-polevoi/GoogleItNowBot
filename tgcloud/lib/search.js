@@ -1,4 +1,5 @@
 import { fetch, kv, cache } from 'sdk';
+import { scope, direct, matchesDomain, secondary } from './sources.js';
 import { reference } from './reference.js';
 import { excerpt, rank } from './relevance.js';
 import { card, sourceHost } from './card.js';
@@ -34,15 +35,17 @@ function newsDate(value) {
 
 /** @param {Mode} mode @param {string} query @param {string} key */
 async function lookup(mode, query, key) {
+  const request = mode === 'web' ? scope(query) : {query};
   const res = await fetch('https://api.tavily.com/search', {
     method: 'POST',
     headers: { Authorization: 'Bearer ' + key, 'Content-Type': 'application/json' },
     body: JSON.stringify({
-      query, search_depth: 'basic', max_results: 20,
+      query:request.query, search_depth: 'basic', max_results: 20,
       topic: mode === 'news' ? 'news' : 'general',
       ...(mode === 'web' && { include_favicon: true }),
       ...(mode === 'news' && { time_range: 'week' }),
       ...(mode === 'img' && { include_images: true }),
+      ...(request.domains && { include_domains: request.domains }),
       ...(mode === 'video' && { include_domains: videoDomains })
     })
   });
@@ -52,10 +55,16 @@ async function lookup(mode, query, key) {
   const list = mode === 'img' ? 'images' in data && data.images : 'results' in data && data.results;
   if (!Array.isArray(list)) throw new Error('Missing results');
 
+  return format(mode, request.query, list, request.domains);
+}
+
+/** @param {Mode} mode @param {string} query @param {any[]} list @param {string[]} [domains] */
+function format(mode, query, list, domains) {
   /** @type {Array<import('@grammyjs/types').InlineQueryResultArticle | import('@grammyjs/types').InlineQueryResultPhoto>} */
   const results = [];
   const seen = new Set();
-  const candidates = list.slice(0, 20);
+  const candidates = list.slice(0, 20).filter(item => !domains ||
+    (matchesDomain(item?.url,domains) && !/%(?:0a|0d|00|20%20)/i.test(item.url)));
   const ordered = mode === 'web' || mode === 'news' ? rank(query, candidates.filter(item =>
     sourceHost(item?.url) && typeof item.title === 'string' && !/^https?:\/\//i.test(item.title)
   ), mode === 'news') : candidates;
@@ -101,7 +110,7 @@ async function lookup(mode, query, key) {
 
 /** @param {Mode} mode @param {string} query @param {number} page @param {number} userId */
 export async function search(mode, query, page, userId) {
-  const slot = 'last:compact3:' + mode + ':' + userId;
+  const slot = 'last:sources1:' + mode + ':' + userId;
   const hit = await cache.get(slot).catch(() => null);
   if (hit && typeof hit === 'object' && 'query' in hit && hit.query === query &&
       'results' in hit && Array.isArray(hit.results)) {
@@ -111,14 +120,21 @@ export async function search(mode, query, page, userId) {
   if (page > 1) return { results: [] };
   const count = await cache.incr('search:' + userId, 1, { ttl: 60 });
   if (count > 10) return { limited: 'Попробуйте через минуту' };
+  const policy = mode === 'web' ? scope(query) : null;
+  const answer = policy && await direct(policy).catch(() => null);
+  if (answer) return {results:[answer]};
   const [referenceHit, web] = await Promise.all([
-    mode === 'web' ? reference(query).catch(() => null) : null,
+    mode === 'web' && !policy?.domains ? reference(query).catch(() => null) : null,
     provider(mode, query).catch(() => null)
   ]);
   const wiki = referenceHit?.result;
-  if (!wiki && !web) throw new Error('Search unavailable');
-  if (!wiki && web?.limited) return { limited: web.limited };
   const results = web?.results ?? [];
+  if (policy && !wiki && !results.length && !policy.domains && !/[@&=:]/.test(query)) {
+    const backup = await secondary(query).catch(() => []);
+    results.push(...format('web',query,backup));
+  }
+  if (!wiki && !results.length && !web) throw new Error('Search unavailable');
+  if (!wiki && !results.length && web?.limited) return { limited: web.limited };
   if (wiki) {
     // Replace the matching encyclopedia result without hiding unrelated pages.
     const normalized = (/** @type {string} */ title) =>

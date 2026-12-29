@@ -14,6 +14,8 @@ export function sentences(paragraph) {
   return paragraph.split(/(?<!\b[A-Z]\.)(?<!\s[А-Я]\.)(?<!\sг\.)(?<=[.!?])\s+(?=[\p{Lu}«])/u);
 }
 
+const promotion = /(?:посетите|попробуйте|выберите|купите|оформите) наш[а-яё]* |по промокоду |используйте промокод|sign up for free|try our /i;
+
 /** @param {string} text @param {string} title @param {string} query */
 export function excerpt(text, title, query) {
   const clean = text
@@ -36,6 +38,7 @@ export function excerpt(text, title, query) {
     if (!paragraph || /^[|#]|^(?:Содержание|Ответ на вопрос|Читайте также|Перейти к|В Википедии есть статьи|Cookie|Войти|Регистрация|Меню|Поделиться)(?:\s|$)/i.test(paragraph)) continue;
     // Do not split dates, initials or sentences inside parenthetical remarks.
     for (const part of sentences(paragraph)) {
+      if (promotion.test(part) || /^(?:\d+\.\s+\d+\.|Note:|Примечание:)/i.test(part)) continue;
       if (/^[+*>]|^[-•]\s| » |^(об этом|по его словам|по её словам|ранее|далее|затем|на следующем этапе|после этого|здесь|в этом случае)[, ]/i.test(part)) continue;
       if (part.length > 600 || /(?:\.{2,}|…|[,;:–—-])$|^…|https?:\/\/|^(?:реклама|подпишитесь|читайте также|в этой статье|в этом видео|нажмите здесь)/i.test(part)) continue;
       if (part.split('(').length !== part.split(')').length) continue;
@@ -113,6 +116,7 @@ export function rank(query, hits, news = false) {
     if (/^(?:архивы|тег|метка|результаты поиска) /i.test(hit.title)) score -= 0.28;
     if (host.endsWith('.livejournal.com') && !intent.includes('livejournal')) score -= 0.12;
     if (/^(vk\.com|ok\.ru|pinterest\.com|t\.me)$/.test(host) && !intent.includes(host.split('.')[0])) score -= 0.14;
+    if (promotion.test(content)) score -= 0.18;
     if (!hit.content) score -= 0.06;
     if (content && !excerpt(content,hit.title,query)) score -= 0.12;
     return {hit, host, score};

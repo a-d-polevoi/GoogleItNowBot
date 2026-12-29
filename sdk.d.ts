@@ -10,7 +10,7 @@ declare module "sdk" {
     method?: string
     headers?: Record<string, string>
     body?: string
-  }): Promise<{ok: boolean, json(): Promise<unknown>}>
+  }): Promise<{ok: boolean, text(): Promise<string>, json(): Promise<unknown>}>
 }
 declare module "sdk" {
   export const kv: {

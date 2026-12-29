@@ -168,6 +168,7 @@ test('поиск человека ставит биографию выше ка�
 });
 
 test('инструкции сохраняют действие и не показывают разметку', async () => {
+  items[0].url = 'https://git-scm.com/install/windows';
   items[0].content = '## Инструкция\nImage 1: logo\nЧто здесь происходит: --id Git.Git --source winget.\nСкачайте **Git** для [Windows](https://example.org) с официального сайта.';
   const {results} = await ask('как установить Git на Windows');
   assert.equal(results[0].input_message_content.rich_message.blocks[1].text,
@@ -253,9 +254,9 @@ test('пропускает оборванный фрагмент, навигац
 
 test('инструкция для нужной платформы выше статей про другой продукт', async () => {
   items = [
-    {title:'Установка Windows на ноутбук',url:'https://example.com/a',score:0.96},
-    {title:'Как установить Git на Linux',url:'https://example.net/b',score:0.89},
-    {title:'Как установить Git на Windows',url:'https://docs.example.org/c',score:0.73}
+    {title:'Установка Windows на ноутбук',url:'https://git-scm.com/a',score:0.96},
+    {title:'Как установить Git на Linux',url:'https://git-scm.com/b',score:0.89},
+    {title:'Как установить Git на Windows',url:'https://git-scm.com/c',score:0.73}
   ];
   const {results} = await ask('как установить Git на Windows');
   assert.equal(results[0].title,items[2].title);
@@ -285,4 +286,57 @@ test('новость без рубрикатора и фразы без конт
   const {results}=await ask('!news запуск');
   assert.equal(results[0].title,'Запуск ракеты');
   assert.match(results[0].description,/состоится в мае/);
+});
+
+test('site ограничивает домен и отбрасывает подделки', async () => {
+  items = ['docs.python.org','python.org.evil.net','evilpython.org','python.org@evil.net']
+    .map(host=>({title:host,url:'https://'+host+'/'}));
+  const {results}=await ask('asyncio site:Python.org');
+  const body=JSON.parse(calls[0].body);
+  assert.deepEqual(body.include_domains,['python.org']);
+  assert.equal(body.query,'asyncio');
+  assert.deepEqual(results.map(i=>i.title),['docs.python.org']);
+});
+
+test('выбор платформы учитывает домен издателя', async () => {
+  items.push({title:'Firefox для Android',url:'https://www.mozilla.org/ru/firefox/android/'});
+  const {results}=await ask('скачать Firefox для Android');
+  assert.deepEqual(JSON.parse(calls[0].body).include_domains,['firefox.com','mozilla.org']);
+  assert.deepEqual(results.map(i=>i.title),['Firefox для Android']);
+});
+
+for (const query of ['!news скачать Firefox','отзывы о Firefox','скачать Firefox или Chrome']) {
+  test('без ограничения домена для '+query, async () => {
+    await ask(query);
+    assert.equal(JSON.parse(calls[0].body).include_domains,undefined);
+  });
+}
+
+test('точная ссылка без расхода квоты', async () => {
+  const {results}=await ask('документация Telegram Bot API');
+  assert.equal(calls.length,0);
+  assert.equal(results[0].input_message_content.rich_message.blocks.at(-1).text[0].url,'https://core.telegram.org/bots/api');
+});
+
+test('для курса ЦБ сохраняет дату и номинал', async () => {
+  request=async url=>({ok:url.endsWith('/XML_daily.asp'),text:async()=>'<ValCurs Date="05.02.2026"><Valute><CharCode>JPY</CharCode><Nominal>100</Nominal><Value>50,1234</Value></Valute></ValCurs>'});
+  const {results}=await ask('курс иены ЦБ РФ');
+  assert.equal(results[0].title,'100 JPY = 50,1234 ₽');
+  assert.match(results[0].description,/05\.02\.2026/);
+});
+
+test('резерв без ключа отсекает неполные совпадения и случайные упоминания', async () => {
+  sdk.kv.get=async()=>null;
+  request=async url=>({ok:url.startsWith('https://api.mwmbl.org/'),json:async()=>[
+    {title:[{value:'Москва'}],extract:[{value:'Линус Торвальдс'}],url:'https://a.org'},
+    {title:[{value:'Линус'}],url:'https://b.org'},
+    {title:[{value:'Линус '},{value:'Торвальдс'}],url:'https://c.org'}
+  ]});
+  assert.deepEqual((await ask('Линус Торвальдс')).results.map(i=>i.title),['Линус Торвальдс']);
+});
+
+test('реклама и нумерация оглавления пропускаются', async () => {
+  items[0].content='6. 1.6 Настройка Git\nДля настройки Git посетите нашу страницу.\nОткройте настройки Git.';
+  const {results}=await ask('настройки Git');
+  assert.equal(results[0].input_message_content.rich_message.blocks[1].text,'Откройте настройки Git.');
 });
