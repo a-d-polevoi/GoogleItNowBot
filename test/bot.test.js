@@ -357,3 +357,89 @@ test('посторонний раздел сайта и неподходящая
   ];
   assert.equal((await ask('документация Widget SDK')).results[0].title,'Widget SDK');
 });
+
+const {card} = await import('../tgcloud/lib/card.js');
+const {excerpt} = await import('../tgcloud/lib/text.js');
+
+for (const length of [155,156,600]) test('превью и полное сообщение при длине '+length, () => {
+  const content = 'Северное сияние '+ 'яркое '.repeat(100).slice(0,length-17) + '.';
+  assert.equal(content.length,length);
+  const row = card('test','Аврора',content,'https://sky.example/');
+  assert.match(row.description,/Северное сияние/);
+  assert.equal(row.input_message_content.rich_message.blocks[1].text,content);
+  if(length===155) assert.ok(row.description.endsWith(content));
+  else assert.match(row.description,/яркое…$/);
+});
+
+test('превью не разделяет эмодзи и не отбрасывает длинное слово',()=>{
+  const text = '🌍'.repeat(100);
+  const row = card('test','Земля',text,'https://sky.example/');
+  assert.match(row.description,/ · 🌍+…$/u);
+});
+
+test('обрывок без точки и продолжение после пропуска не попадают в ответ',()=>{
+  assert.equal(excerpt('Поиск работает благодаря тому что','Обзор','поиск'),'');
+  assert.equal(excerpt('Поиск работает [...] на основе индекса.','Обзор','поиск'),'');
+});
+
+test('полное название продукта определяет сайт издателя',async()=>{
+  mockReference('North Star','North Star — приложение.',{P856:claim('https://star.example/')});
+  items=[
+    {title:'Скачать North Star',url:'https://mirror.example/',score:1},
+    {title:'North Star downloads',url:'https://star.example/download',score:0.6}
+  ];
+  assert.equal((await ask('скачать North Star')).results[0].title,'North Star downloads');
+});
+
+test('упоминание сайта в тексте не превращает страницу в дубль Википедии',async()=>{
+  mockReference('Комета','Комета — небольшое небесное тело.',{});
+  items=[{title:'Комета',url:'https://sky.example/',content:'Комета описана на wikipedia.org.'}];
+  assert.equal((await ask('Комета')).results.length,2);
+});
+
+test('ранжирование и рендер используют уже выбранный фрагмент', async()=>{
+  const {prepare}=await import('../tgcloud/lib/relevance.js');
+  const {render}=await import('../tgcloud/lib/card.js');
+  const pages=prepare('web',{query:'комета'},[
+    {url:'https://cosmos.example/',title:'Небо',content:'Комета видна утром.'}
+  ]);
+  assert.equal(pages[0].snippet,'Комета видна утром.');
+  pages[0].content='Комета видна вечером.';
+  const [row]=render('web',rank('комета',pages));
+  assert.equal(row.input_message_content.rich_message.blocks[1].text,'Комета видна утром.');
+});
+
+test('без полного совпадения нельзя повысить сайт первого слова',async()=>{
+  mockReference('North','North — компания.',{P856:claim('https://north.example/')});
+  items=[
+    {title:'Скачать North Star',url:'https://mirror.example/',score:1},
+    {title:'Скачать North Star',url:'https://north.example/',score:0.1}
+  ];
+  assert.equal((await ask('скачать North Star')).results[0].description,'mirror.example');
+});
+
+test('равные результаты сохраняют исходный порядок',()=>{
+  const rows=['z','a','b'].map(id=>({title:'Документ',url:'https://example.org/'+id,score:0.7}));
+  assert.deepEqual(rank('документ',rows),rows);
+});
+
+test('для документации точное название продукта по HTTPS выше обзора и HTTP-копии',async()=>{
+  items=[
+    {title:'Документация Atlas Charts',url:'https://third.example/',score:1},
+    {title:'Atlas Charts',url:'http://mirror.example/',score:0.9},
+    {title:'Atlas Charts',url:'https://docs.example/',score:0.8}
+  ];
+  const {results}=await ask('документация Atlas Charts');
+  assert.equal(results[0].description,'docs.example');
+});
+
+test('при одинаковом совпадении предпочтительна письменность запроса',()=>{
+  const rows=['Atlas 설치','Atlas руководство'].map((title,i)=>({title,url:'https://example.org/'+i,score:1-i/2}));
+  assert.equal(rank('Atlas',rows)[0],rows[1]);
+  assert.equal(rank('Atlas 설치',rows)[0],rows[0]);
+});
+
+test('пропуск в середине источника не портит соседние предложения',()=>{
+  const text='Океан хранит тепло. Незавершённый фрагмент [...] отдельного текста. Океан влияет на климат.';
+  assert.equal(excerpt(text,'География','климат океан'),'Океан влияет на климат.');
+});

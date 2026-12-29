@@ -1,119 +1,152 @@
-/** @param {string} text @returns {string[]} */
-function words(text) {
-  return text.toLowerCase().replace(/ё/g, 'е').replace(/\u0301/g, '')
-    .match(/[\p{L}\d]+/gu) ?? [];
-}
+import { matchesDomain, sourceHost, videoDomains } from './sources.js';
+import { excerpt, words, terms } from './text.js';
 
-/** @param {string} text */
-function terms(text) {
-  return words(text).filter(w => !['кто','что','такой','такая','такое','это','как','где','в','на','и','the','is','what','who'].includes(w));
-}
+/**
+ * @typedef {object} Page
+ * @property {string} url
+ * @property {string} title
+ * @property {string} content
+ * @property {string} snippet
+ * @property {string} [favicon]
+ * @property {number} [score]
+ * @property {string} [published_date]
+ * @property {{facts?: [string,string][], entity?: string, website?:string, wiki?:boolean}} [meta]
+ */
 
-/** @param {string} paragraph */
-export function sentences(paragraph) {
-  return paragraph.split(/(?<!\b[A-Z]\.)(?<!\s[А-Я]\.)(?<!\sг\.)(?<=[.!?])\s+(?=[\p{Lu}«])/u);
-}
-
-const promotion = /(?:посетите|попробуйте|выберите|купите|оформите) наш[а-яё]* |по промокоду |используйте промокод|sign up for free|try our /i;
-
-/** @param {string} text @param {string} title @param {string} query */
-export function excerpt(text, title, query) {
-  const clean = text
-    .replace(/\u0301/g, '')
-    .replace(/^ *#{1,6}\s+.*$/gm, '')
-    .replace(/^ *(?:Image|Изображение) \d+:.*$/gim, '')
-    .replace(/!\[[^\]]*\]\([^)]*\)/g, '')
-    .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
-    .replace(/\[(?:\.{3}|…)\]/g, '\n')
-    .replace(/\[?\s*править(?: код)?\s*\]|\[\d+\]|[*_]{2}|`/gi, '')
-    .replace(/\s*\([^()\n]*(?:МФА:|о файле|встречается написание|произношение)[^()\n]*\)/gi, '')
-    .replace(/#{2,}[^#\n]*/gi, '\n')
-    .replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/&quot;/g, '"');
-  const target = terms(query);
-  const titleKey = words(title).join(' ');
-  const howTo = /^(как |how (to|do) )/i.test(query);
-  let best = '', bestScore = -Infinity;
-  for (const line of clean.split(/\n/)) {
-    const paragraph = line.replace(/\s+/g,' ').trim();
-    if (!paragraph || /^[|#]|^(?:Содержание|Ответ на вопрос|Читайте также|Перейти к|В Википедии есть статьи|Cookie|Войти|Регистрация|Меню|Поделиться)(?:\s|$)/i.test(paragraph)) continue;
-    // Do not split dates, initials or sentences inside parenthetical remarks.
-    for (const part of sentences(paragraph)) {
-      if (promotion.test(part) || /^(?:\d+\.\s+\d+\.|Note:|Примечание:)/i.test(part)) continue;
-      if (/^[+*>]|^[-•]\s| » |^(об этом|по его словам|по её словам|ранее|далее|затем|на следующем этапе|после этого|здесь|в этом случае)[, ]/i.test(part)) continue;
-      if (part.length > 600 || /(?:\.{2,}|…|[,;:–—-])$|^…|https?:\/\/|^(?:реклама|подпишитесь|читайте также|в этой статье|в этом видео|нажмите здесь)/i.test(part)) continue;
-      if (part.split('(').length !== part.split(')').length) continue;
-      if (part.split('«').length !== part.split('»').length || part.split('"').length % 2 === 0) continue;
-      if (part.length > 80 && !/[.!?][»")]*$/u.test(part)) continue;
-      const key = words(part).join(' ');
-      if (!key || (key.length < 12 && key.split(' ').length < 3) || key === titleKey || (key.length < 45 && titleKey.startsWith(key + ' '))) continue;
-      const tokens = key.split(' ');
-      const matches = target.filter(t => tokens.includes(t)).length;
-      if (target.length && !matches && part.length > 40 && !/ — | is /i.test(part) && !howTo) continue;
-      const instruction = /^(?:[-•\d. ]+)?(?:скачайте|откройте|выполните|установите|запустите|перейдите|чтобы|для установки|download|open|run|install)\s/i.test(part);
-      if (howTo && !instruction && /^(Добавление пункта|Рисунок |Шаг \d|Выбор пункта)/i.test(part)) continue;
-      const score = matches * 2 + (/ — | является | is /i.test(part) ? 1 : 0)
-        + (part.length >= 35 ? 2 : 0) + (/[.!?]$/.test(part) ? 1 : 0)
-        + (howTo && instruction ? 3 : 0)
-        - (/^что здесь происходит|^[-*] |--\w+.+--\w+/i.test(part) ? 2 : 0)
-        + (paragraph.startsWith(part) ? 1 : 0)
-        - (part.length > 280 ? 2 : 0);
-      if (score > bestScore) { best = part; bestScore = score; }
-    }
+/** @param {import('./search.js').Mode} mode
+ * @param {ReturnType<typeof import('./sources.js').scope>} request
+ * @param {any[]} list */
+export function prepare(mode, request, list) {
+  const { query, domains } = request;
+  /** @type {Page[]} */
+  const pages = [];
+  const seen = new Set();
+  for (const raw of list.slice(0, 20)) {
+    const item = typeof raw === 'string' ? { url: raw } : raw;
+    const url = item?.url;
+    if (!sourceHost(url) || /%(?:0a|0d|00)/i.test(url)) continue;
+    const key = mode === 'web' || mode === 'news' ? canonical(url) : url;
+    if (seen.has(key)) continue;
+    if (domains && !matchesDomain(url, domains)) continue;
+    if (mode === 'video' && !matchesDomain(url, videoDomains)) continue;
+    if (mode === 'img' && !url.startsWith('https://')) continue;
+    const title = mode === 'img' ? item.description || query : item.title;
+    if (typeof title !== 'string' || !title.trim() || title.length > 512 || /^https?:\/\//i.test(title))
+      continue;
+    const content = typeof item.content === 'string' ? item.content : '';
+    pages.push({
+      url,
+      title,
+      content,
+      snippet: excerpt(content, title, query),
+      favicon: item.favicon,
+      published_date: item.published_date,
+      score: Number.isFinite(item.score) ? item.score : undefined,
+    });
+    seen.add(key);
   }
-  return best;
+  const documentation = request.download ? undefined : request.product;
+  return mode === 'web' || mode === 'news' ? rank(query, pages, mode === 'news', documentation) : pages;
 }
 
-/** @typedef {{url:string,title:string,content?:string,score?:number,favicon?:string,published_date?:string}} Hit */
+/** @param {string} url */
+function canonical(url) {
+  const [path, params] = url.split('#')[0].split('?');
+  const useful = params
+    ?.split('&')
+    .filter((p) => !/^(?:utm_\w+|gclid|fbclid|yclid)=/i.test(p))
+    .join('&');
+  return path.replace(/\/$/, '') + (useful ? '?' + useful : '');
+}
 
-/** @param {string} query @param {Hit[]} hits */
-export function rank(query, hits, news = false) {
-  const newest = news ? Math.max(0,...hits.map(hit => Date.parse(hit.published_date ?? '') || 0)) : 0;
-  // Weight query words by their rarity in this result set. Repetition within
-  // a page cannot raise its score. The provider handles semantic matches.
+// Prefer Russian and Latin-script results for the bot's default audience.
+// Keep other scripts eligible when the user searched in that script.
+const otherScript = /[^\p{Script=Cyrillic}\p{Script=Latin}\P{L}]/u;
+
+/** @param {string} query @param {string} title */
+function readable(query, title) {
+  return otherScript.test(query) || !otherScript.test(title);
+}
+
+/** @param {string} query @param {Page[]} hits @param {string} [documentation] */
+export function rank(query, hits, news = false, documentation) {
+  const subject = words(documentation ?? '').join(' ');
   const target = [...new Set(terms(query))];
-  const pages = hits.map(hit => {
-    const host = hit.url.split('/')[2].toLowerCase().replace(/^www\./, '');
+  const pages = hits.map((hit) => {
     const title = new Set(words(hit.title));
-    const content = typeof hit.content === 'string' ? hit.content : '';
-    const evidence = new Set([...title,...words(content)]);
-    return {hit,host,title,content,evidence};
+    const evidence = new Set([...title, ...words(hit.content ?? '')]);
+    return { hit, title, evidence };
   });
-  const weights = target.map(term => {
-    const count = pages.filter(p=>p.evidence.has(term)).length;
-    return {term, weight: Math.log(1 + (pages.length + 1)/(count + 1))};
+  // Smoothed inverse document frequency. A word votes once per document.
+  const weights = target.map((term) => {
+    const count = pages.filter((p) => p.evidence.has(term)).length;
+    return { term, weight: Math.log((1 + pages.length) / (1 + count)) + 1 };
   });
-  const total = weights.reduce((sum,w)=>sum+w.weight,0) || 1;
-  const ranked = pages.map(({hit,host,title,content,evidence}) => {
-    let coverage = 0;
-    for (const {term,weight} of weights) {
-      coverage += weight * (title.has(term) ? 1 : evidence.has(term) ? 0.5 : 0);
-    }
-    const snippet = excerpt(content,hit.title,query);
-    let score = 0.55 * (hit.score ?? 0.5) + 0.35 * coverage / total + (snippet ? 0.10 : 0);
-    if (news && newest) {
-      const published = Date.parse(hit.published_date ?? '') || 0;
-      const ageDays = (newest - published) / 86400000;
-      score -= Math.min(7,ageDays) * 0.045;
-    }
-    return {hit,host,score};
-  }).sort((a,b) => b.score - a.score);
+  /** @param {Set<string>} tokens */
+  const coverage = (tokens) => weights.reduce((sum, w) => (tokens.has(w.term) ? sum + w.weight : sum), 0);
+  const ranked = pages.map(({ hit, title, evidence }) => ({
+    hit,
+    coverage: coverage(evidence),
+    heading: coverage(title),
+    readable: readable(query, hit.title),
+    exact: Boolean(subject && hit.url.startsWith('https://') && words(hit.title).join(' ') === subject),
+    published: news ? Date.parse(hit.published_date ?? '') || 0 : 0,
+  }));
+  // Stable comparisons keep provider order for ties. Never add unrelated
+  // units (timestamps, provider scores and word frequencies) together.
+  ranked.sort(
+    (a, b) =>
+      Number(b.exact) - Number(a.exact) ||
+      b.coverage - a.coverage ||
+      b.published - a.published ||
+      b.heading - a.heading ||
+      Number(b.readable) - Number(a.readable) ||
+      Number(Boolean(b.hit.snippet)) - Number(Boolean(a.hit.snippet)) ||
+      (b.hit.score ?? 0) - (a.hit.score ?? 0),
+  );
 
-  const hosts = new Set(), titles = new Set(), urls = new Set(), snippets = new Set();
-  /** @type {{hit: Hit, score: number}[]} */
-  const unique = [];
-  for (const {hit, host, score} of ranked) {
-    const key = words(hit.title).join(' ');
-    const [path, params] = hit.url.split('#')[0].split('?');
-    const useful = params?.split('&').filter(p => !/^(?:utm_\w+|gclid|fbclid|yclid)=/i.test(p)).join('&');
-    const url = path.replace(/\/$/, '') + (useful ? '?' + useful : '');
-    const signature = words(typeof hit.content === 'string' ? hit.content : '').slice(0,22).join(' ');
-    if (signature.length > 85 && snippets.has(signature)) continue;
-    if (urls.has(url) || (key.length > 12 && titles.has(key))) continue;
-    snippets.add(signature);
-    urls.add(url);
-    titles.add(key);
-    unique.push({hit, score: score - (hosts.has(host) ? 0.12 : 0)});
-    hosts.add(host);
+  const copies = new Set();
+  return ranked.flatMap(({ hit }) => {
+    const copy = hit.snippet && JSON.stringify([words(hit.title), hit.snippet]);
+    if (copy && copies.has(copy)) return [];
+    if (copy) copies.add(copy);
+    return [hit];
+  });
+}
+
+/** @param {string} title */
+function normalized(title) {
+  return words(title.split(/ [—–-] /)[0])
+    .sort()
+    .join(' ');
+}
+
+/** @param {Page[]} pages
+ * @param {NonNullable<Awaited<ReturnType<typeof import('./reference.js').reference>>>} info
+ * @param {ReturnType<typeof import('./sources.js').scope>} request */
+export function mergeReference(pages, { article, site }, { query, product, download }) {
+  const domain = sourceHost(site?.url);
+  const remaining = pages.filter((page) => {
+    if (site && canonical(page.url) === canonical(site.url)) return false;
+    if (product) return true;
+    return (
+      canonical(page.url) !== canonical(article.url) &&
+      !(matchesDomain(page.url, ['wikipedia.org']) && normalized(page.title) === normalized(article.title))
+    );
+  });
+  if (product) {
+    if (!site) return pages;
+    const official = remaining.find(
+      (page) =>
+        matchesDomain(page.url, [domain]) &&
+        (!download || /скача|загруз|download/i.test(page.title)) &&
+        readable(query, page.title),
+    );
+    if (!official) return [site, ...remaining];
+    return [official, ...remaining.filter((page) => page !== official)];
   }
-  return unique.sort((a,b) => b.score - a.score).map(entry => entry.hit);
+  if (!site) return [article, ...remaining];
+  return /официальный сайт|official website/i.test(query)
+    ? [site, article, ...remaining]
+    : [article, site, ...remaining];
 }
