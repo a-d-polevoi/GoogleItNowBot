@@ -268,6 +268,7 @@ test('старт, справка и приватность разделены', 
   assert.equal(messages[0].reply_markup.inline_keyboard.flat().length,1);
   assert.doesNotMatch(messages[0].text,/Tavily|кэш|github/);
   assert.match(messages[1].text,/!img/);
+  assert.doesNotMatch(messages[1].text,/Tavily|github|кэш|Mwmbl/);
   assert.match(messages[2].text,/Tavily/);
 });
 
@@ -298,32 +299,13 @@ test('site ограничивает домен и отбрасывает под�
   assert.deepEqual(results.map(i=>i.title),['docs.python.org']);
 });
 
-test('выбор платформы учитывает домен издателя', async () => {
-  items.push({title:'Firefox для Android',url:'https://www.mozilla.org/ru/firefox/android/'});
-  const {results}=await ask('скачать Firefox для Android');
-  assert.deepEqual(JSON.parse(calls[0].body).include_domains,['firefox.com','mozilla.org']);
-  assert.deepEqual(results.map(i=>i.title),['Firefox для Android']);
-});
-
-for (const query of ['!news скачать Firefox','отзывы о Firefox','скачать Firefox или Chrome']) {
-  test('без ограничения домена для '+query, async () => {
-    await ask(query);
+for (const query of ['скачать Firefox для Android','документация Telegram Bot API','курс иены ЦБ РФ','!news скачать Firefox','отзывы о Firefox','скачать Firefox или Chrome']) {
+  test('обычный поиск без ручной подстановки для '+query, async () => {
+    const {results}=await ask(query);
     assert.equal(JSON.parse(calls[0].body).include_domains,undefined);
+    assert.equal(results[0].title,items[0].title);
   });
 }
-
-test('точная ссылка без расхода квоты', async () => {
-  const {results}=await ask('документация Telegram Bot API');
-  assert.equal(calls.length,0);
-  assert.equal(results[0].input_message_content.rich_message.blocks.at(-1).text[0].url,'https://core.telegram.org/bots/api');
-});
-
-test('для курса ЦБ сохраняет дату и номинал', async () => {
-  request=async url=>({ok:url.endsWith('/XML_daily.asp'),text:async()=>'<ValCurs Date="05.02.2026"><Valute><CharCode>JPY</CharCode><Nominal>100</Nominal><Value>50,1234</Value></Valute></ValCurs>'});
-  const {results}=await ask('курс иены ЦБ РФ');
-  assert.equal(results[0].title,'100 JPY = 50,1234 ₽');
-  assert.match(results[0].description,/05\.02\.2026/);
-});
 
 test('резерв без ключа отсекает неполные совпадения и случайные упоминания', async () => {
   sdk.kv.get=async()=>null;
@@ -339,4 +321,39 @@ test('реклама и нумерация оглавления пропуска
   items[0].content='6. 1.6 Настройка Git\nДля настройки Git посетите нашу страницу.\nОткройте настройки Git.';
   const {results}=await ask('настройки Git');
   assert.equal(results[0].input_message_content.rich_message.blocks[1].text,'Откройте настройки Git.');
+});
+
+const {rank} = await import('../tgcloud/lib/relevance.js');
+test('редкое уточнение важнее повторов общего слова', () => {
+  const hits = ['Лодки лодки лодки','Лодки и катера','Лодки из фанеры','Лодки надувные']
+    .map((title,i)=>({title,url:'https://site'+i+'.org/',score:i===2?0.68:0.8}));
+  assert.equal(rank('лодки фанеры',hits)[0],hits[2]);
+});
+
+test('замена доменов сохраняет порядок результатов', () => {
+  const hits = ['Обзор телескопа','Обзор телескопа для детей']
+    .map((title,i)=>({title,url:'https://site'+i+'.org/',score:0.7}));
+  const renamed = hits.map((h,i)=>({...h,url:i?'https://vk.com/x':'https://docs.example.org/x'}));
+  const order = rows=>rank('обзор телескопа для детей',rows).map(h=>h.title);
+  assert.deepEqual(order(hits),order(renamed));
+});
+
+test('сайт из Викиданных поднимает найденную страницу издателя без удаления альтернатив', async()=>{
+  mockReference('Widget','Widget — редактор.',{P856:claim('https://widget.org/')});
+  items=[
+    {title:'Скачать Widget',url:'https://widget.org.example.net/',score:1},
+    {title:'Widget downloads',url:'https://releases.widget.org/download',score:0.6}
+  ];
+  const {results}=await ask('скачать Widget');
+  assert.deepEqual(results.map(r=>r.title),['Widget downloads','Скачать Widget']);
+});
+
+test('посторонний раздел сайта и неподходящая письменность не получают приоритет', async()=>{
+  mockReference('Widget','Widget — редактор.',{P856:claim('https://widget.org/')});
+  items=[
+    {title:'Widget SDK',url:'https://guide.example.net/',score:1},
+    {title:'Widget SDK 설치',url:'https://widget.org/ko/',score:0.6},
+    {title:'Widget News',url:'https://widget.org/news',score:0.5}
+  ];
+  assert.equal((await ask('документация Widget SDK')).results[0].title,'Widget SDK');
 });

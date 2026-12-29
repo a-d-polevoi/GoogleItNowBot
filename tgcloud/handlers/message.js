@@ -9,7 +9,7 @@ export default async function messageHandler(message) {
   if (command[1] === 'privacy') {
     await api.sendMessage({
       chat_id,
-      text: 'При наборе бот может передать запрос от трёх символов в Tavily, а при пустой выдаче — в Mwmbl. Telegram ID не передаётся. Для справок бот ищет тему в Википедии и запрашивает факты по ID статьи в Викиданных.\n\nПоследний запрос и результаты каждого режима хранятся до 10 минут. Не вводите личные данные.'
+      text: 'При наборе бот может передать запрос от трёх символов в Tavily, а при пустой выдаче — в Mwmbl. Telegram ID не передаётся. Для справок используются Википедия и Викиданные.\n\nПоследний запрос и результаты каждого режима хранятся до 10 минут. Не вводите личные данные.'
     });
     return;
   }
@@ -24,13 +24,11 @@ export default async function messageHandler(message) {
       '<code>!img Байкал</code> — фото',
       '<code>!video Байкал</code> — видео',
       '<code>!news Байкал</code> — новости',
-      '',
-      '<a href="https://github.com/a-d-polevoi/GoogleItNowBot">Код · a-d-polevoi</a>   /privacy'
-    ].join('\n') : 'Пример для любого чата\n<code>@'+username+' Линус Торвальдс</code>',
+    ].join('\n') : 'В любом чате введите\n<code>@'+username+' Байкал</code>',
     link_preview_options: { is_disabled: true },
     reply_markup: { inline_keyboard: [[{
       text: help ? 'Искать здесь' : 'Попробовать',
-      switch_inline_query_current_chat: help ? 'Байкал' : 'Линус Торвальдс'
+      switch_inline_query_current_chat: 'Байкал'
     }]] }
   });
 }

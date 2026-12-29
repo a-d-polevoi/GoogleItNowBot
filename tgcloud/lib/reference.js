@@ -95,5 +95,5 @@ export async function reference(query) {
   if (!result) return null;
   if (sourceHost(page.thumbnail?.source).endsWith('.wikimedia.org')) result.thumbnail_url = page.thumbnail.source;
   const site = info?.website ? card('site-'+id, title+' · Официальный сайт', '', info.website, 'web', {entity:id}) : null;
-  return {result, site};
+  return {result, site, website:info?.website};
 }

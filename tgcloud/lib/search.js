@@ -1,5 +1,5 @@
 import { fetch, kv, cache } from 'sdk';
-import { scope, direct, matchesDomain, secondary } from './sources.js';
+import { scope, matchesDomain, secondary } from './sources.js';
 import { reference } from './reference.js';
 import { excerpt, rank } from './relevance.js';
 import { card, sourceHost } from './card.js';
@@ -55,7 +55,7 @@ async function lookup(mode, query, key) {
   const list = mode === 'img' ? 'images' in data && data.images : 'results' in data && data.results;
   if (!Array.isArray(list)) throw new Error('Missing results');
 
-  return format(mode, request.query, list, request.domains);
+  return list;
 }
 
 /** @param {Mode} mode @param {string} query @param {any[]} list @param {string[]} [domains] */
@@ -108,9 +108,17 @@ function format(mode, query, list, domains) {
   return results;
 }
 
+// Ask Wikidata for the publisher only on short navigational queries.
+/** @param {string} query */
+function productName(query) {
+  const match = /^(?:скачать|документация|download|docs|documentation) (.+)$|^(.+) (?:docs|documentation|download)$/i.exec(query);
+  if (!match) return '';
+  return match[1] || match[2];
+}
+
 /** @param {Mode} mode @param {string} query @param {number} page @param {number} userId */
 export async function search(mode, query, page, userId) {
-  const slot = 'last:sources1:' + mode + ':' + userId;
+  const slot = 'last:rank2:' + mode + ':' + userId;
   const hit = await cache.get(slot).catch(() => null);
   if (hit && typeof hit === 'object' && 'query' in hit && hit.query === query &&
       'results' in hit && Array.isArray(hit.results)) {
@@ -121,14 +129,35 @@ export async function search(mode, query, page, userId) {
   const count = await cache.incr('search:' + userId, 1, { ttl: 60 });
   if (count > 10) return { limited: 'Попробуйте через минуту' };
   const policy = mode === 'web' ? scope(query) : null;
-  const answer = policy && await direct(policy).catch(() => null);
-  if (answer) return {results:[answer]};
+  const product = policy && !policy.domains ? productName(query) : '';
+  // For a multi-word documentation query, a publisher match alone is
+  // insufficient. Require the page title to match the remaining words.
+  const [subject,...qualifiers] = product.split(' ');
   const [referenceHit, web] = await Promise.all([
-    mode === 'web' && !policy?.domains ? reference(query).catch(() => null) : null,
+    mode === 'web' && !policy?.domains ? reference(subject || query).catch(() => null) : null,
     provider(mode, query).catch(() => null)
   ]);
-  const wiki = referenceHit?.result;
-  const results = web?.results ?? [];
+  const wiki = product ? null : referenceHit?.result;
+  const list = web?.results ?? [];
+  const results = format(mode, policy?.query ?? query, list, policy?.domains);
+  if (product && referenceHit?.site) {
+    const site = referenceHit.site;
+    const host = sourceHost(referenceHit.website);
+    const download = /(?:^| )(скачать|download)(?: |$)/i.test(query);
+    const otherScript = /[^\p{Script=Cyrillic}\p{Script=Latin}\P{L}]/u;
+    const index = results.findIndex(row => {
+      const domain = row.description?.split(' · ')[0];
+      if (!domain || !(domain === host || domain.endsWith('.'+host))) return false;
+      const title = row.title ?? '';
+      if (download && !/скача|загруз|download/i.test(title)) return false;
+      if (!otherScript.test(query) && otherScript.test(title)) return false;
+      const tokens = new Set(title.toLowerCase().match(/[\p{L}\d]+/gu));
+      return qualifiers.every(word=>tokens.has(word.toLowerCase()));
+    });
+    if (index >= 0) results.unshift(...results.splice(index,1));
+    else if (!qualifiers.length) results.unshift(site);
+    results.splice(20);
+  }
   if (policy && !wiki && !results.length && !policy.domains && !/[@&=:]/.test(query)) {
     const backup = await secondary(query).catch(() => []);
     results.push(...format('web',query,backup));
@@ -139,7 +168,7 @@ export async function search(mode, query, page, userId) {
     // Replace the matching encyclopedia result without hiding unrelated pages.
     const normalized = (/** @type {string} */ title) =>
       title.toLowerCase().split(/ [—–-] /)[0].split(/[^\p{L}\d]+/u).filter(Boolean).sort().join(' ');
-    const site = referenceHit.site;
+    const site = referenceHit?.site;
     for (let i = results.length - 1; i >= 0; i--) {
       const row = results[i];
       const sameTitle = normalized(row.title ?? '') === normalized(wiki.title);

@@ -68,58 +68,34 @@ export function excerpt(text, title, query) {
 /** @param {string} query @param {Hit[]} hits */
 export function rank(query, hits, news = false) {
   const newest = news ? Math.max(0,...hits.map(hit => Date.parse(hit.published_date ?? '') || 0)) : 0;
-  const target = terms(query);
-  const intent = words(query);
-  const phrase = target.join(' ');
-  const howTo = /^(как |how )/i.test(query);
-  const russian = /[а-яё]/i.test(query);
-  const ranked = hits.map((hit, index) => {
+  // Weight query words by their rarity in this result set. Repetition within
+  // a page cannot raise its score. The provider handles semantic matches.
+  const target = [...new Set(terms(query))];
+  const pages = hits.map(hit => {
     const host = hit.url.split('/')[2].toLowerCase().replace(/^www\./, '');
-    const title = words(hit.title);
-    const coverage = target.filter(t => title.includes(t) ||
-      (t === 'установить' && title.includes('установка'))
-    ).length / Math.max(1, target.length);
-    const exact = coverage === 1 && target.length > 0;
-    const phraseMatch = target.length > 1 && terms(hit.title).join(' ').includes(phrase);
-    const domain = host.split('.');
-    const nativeDomain = target.some(t => t.length >= 3 && domain.at(-2) === t);
+    const title = new Set(words(hit.title));
     const content = typeof hit.content === 'string' ? hit.content : '';
-    const evidence = new Set([...title,...words(content),...domain]);
-    const coverageAll = target.filter(t => evidence.has(t)).length / Math.max(1,target.length);
-    const wiki = /(^|\.)wikipedia\.org$/.test(host);
-    // Keep provider confidence as the baseline. Reward direct answers to short
-    // queries without preferring a generic biography on more specific searches.
-    let score = (hit.score ?? 0.5) * 0.65 + coverage * 0.30 + coverageAll * 0.20 - index * 0.003;
+    const evidence = new Set([...title,...words(content)]);
+    return {hit,host,title,content,evidence};
+  });
+  const weights = target.map(term => {
+    const count = pages.filter(p=>p.evidence.has(term)).length;
+    return {term, weight: Math.log(1 + (pages.length + 1)/(count + 1))};
+  });
+  const total = weights.reduce((sum,w)=>sum+w.weight,0) || 1;
+  const ranked = pages.map(({hit,host,title,content,evidence}) => {
+    let coverage = 0;
+    for (const {term,weight} of weights) {
+      coverage += weight * (title.has(term) ? 1 : evidence.has(term) ? 0.5 : 0);
+    }
+    const snippet = excerpt(content,hit.title,query);
+    let score = 0.55 * (hit.score ?? 0.5) + 0.35 * coverage / total + (snippet ? 0.10 : 0);
     if (news && newest) {
       const published = Date.parse(hit.published_date ?? '') || 0;
       const ageDays = (newest - published) / 86400000;
       score -= Math.min(7,ageDays) * 0.045;
-      if (/\/(tags?|topics?|category|rubric)\//i.test(hit.url)) score -= 0.35;
     }
-    if (phraseMatch) score += 0.11;
-    if (target.length && !coverageAll) score -= 0.35;
-    if (nativeDomain) score += 0.20;
-    if (russian && !/[а-яё]/i.test(hit.title + content)) score -= 0.18;
-    if (/^\p{Extended_Pictographic}|!{2,}/u.test(hit.title)) score -= 0.09;
-    if (howTo && exact && /пошагов|инструкци|tutorial|guide/i.test(hit.title)) score += 0.10;
-    if (exact && title.length <= target.length + 1) score += 0.10;
-    if (exact && wiki && !/^(как |how )/i.test(query)) score += 0.21;
-    if (exact && howTo) score += 0.10;
-    if (howTo && title.some(t => ['windows','linux','macos','android','ios'].includes(t) && !intent.includes(t))
-        && intent.some(t => ['windows','linux','macos','android','ios'].includes(t))) score -= 0.14;
-    if (exact && title.includes('официальный')) score += 0.08;
-    if (russian && /[а-яё]/i.test(hit.title)) score += 0.04;
-    if (/^(?:www\.)?(?:youtube\.com|rutube\.ru)$/.test(host) && !intent.includes('видео')) score -= 0.06;
-    if (title.some(t => /^(книг|скачать|купить|магазин|каталог|реферат|абсурдопедия|гороскоп)/.test(t)
-        && !intent.some(i => i.startsWith(t.slice(0,4))))) score -= 0.4;
-    if (/^(docs|developer|support|learn|help)\./.test(host) && /^(как |how )/i.test(query)) score += 0.13;
-    if (/^(?:архивы|тег|метка|результаты поиска) /i.test(hit.title)) score -= 0.28;
-    if (host.endsWith('.livejournal.com') && !intent.includes('livejournal')) score -= 0.12;
-    if (/^(vk\.com|ok\.ru|pinterest\.com|t\.me)$/.test(host) && !intent.includes(host.split('.')[0])) score -= 0.14;
-    if (promotion.test(content)) score -= 0.18;
-    if (!hit.content) score -= 0.06;
-    if (content && !excerpt(content,hit.title,query)) score -= 0.12;
-    return {hit, host, score};
+    return {hit,host,score};
   }).sort((a,b) => b.score - a.score);
 
   const hosts = new Set(), titles = new Set(), urls = new Set(), snippets = new Set();
