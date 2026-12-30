@@ -99,11 +99,9 @@ export function excerpt(text, title, query) {
         continue;
       if (part.split('(').length !== part.split(')').length) continue;
       if (part.split('«').length !== part.split('»').length || part.split('"').length % 2 === 0) continue;
+      // Search providers can cut a sentence after any word, even in a short line.
+      if (!/[.!?][»")]*$/u.test(part)) continue;
       const tokens = words(part);
-      const complete = /[.!?][»")]*$/u.test(part);
-      // Allow short standalone labels, but not a cut-off clause.
-      if (!complete && (tokens.length > 3 || /(?:^| )(?:что|и|или|но|в|на|для|that|and|the|of)$/i.test(part)))
-        continue;
       const key = tokens.join(' ');
       if (
         !key ||

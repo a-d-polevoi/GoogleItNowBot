@@ -8,7 +8,7 @@ const stub = 'data:text/javascript,export const {api,kv,fetch,cache}=globalThis.
 let calls, answers, messages, items;
 function reset() {
   calls = []; answers = []; messages = [];
-  items = [{ title: 'Пример <b>&', content: 'Текст   статьи', url: 'https://example.org/a?x=1&y=2' }];
+  items = [{ title: 'Пример <b>&', content: 'Текст   статьи.', url: 'https://example.org/a?x=1&y=2' }];
   sdk.api.answerInlineQuery = async value => answers.push(value);
   sdk.api.getMe = async () => ({username:'TestBot'});
   sdk.api.sendMessage = async value => messages.push(value);
@@ -55,7 +55,7 @@ test('запрос, фильтрация ссылок и нативные rich-�
   assert.equal(answer.results.length, 1);
   assert.deepEqual(answer.results[0].input_message_content.rich_message.blocks, [
     {type:'heading',size:3,text:items[0].title},
-    {type:'paragraph',text:'Текст статьи'},
+    {type:'paragraph',text:'Текст статьи.'},
     {type:'paragraph',text:[{type:'url',text:'example.org',url:items[0].url}]}
   ]);
   assert.equal(answer.is_personal, true);
@@ -442,4 +442,18 @@ test('при одинаковом совпадении предпочтител�
 test('пропуск в середине источника не портит соседние предложения',()=>{
   const text='Океан хранит тепло. Незавершённый фрагмент [...] отдельного текста. Океан влияет на климат.';
   assert.equal(excerpt(text,'География','климат океан'),'Океан влияет на климат.');
+});
+
+test('короткий обрывок без конца предложения не попадает в карточку', async () => {
+  items[0].content = 'Поиск работает благодаря';
+  const {results} = await ask('поиск');
+  const blocks = results[0].input_message_content.rich_message.blocks;
+  assert.equal(blocks.length, 2);
+  assert.equal(blocks.at(-1).text[0].url, items[0].url);
+  assert.doesNotMatch(JSON.stringify(results[0]), /благодаря/);
+});
+
+test('после обрывка выбирается следующее целое предложение', () => {
+  assert.equal(excerpt('Поиск работает благодаря\nПоиск использует индекс.', 'Обзор', 'поиск'),
+    'Поиск использует индекс.');
 });
